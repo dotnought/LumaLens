@@ -1,0 +1,130 @@
+using System.Collections.Generic;
+using LumaLens.Core;
+using Xunit;
+
+namespace LumaLens.Tests
+{
+    public sealed class SettingsTests
+    {
+        [Theory]
+        [InlineData(45f, -40f, 37f)]
+        [InlineData(25f, -20f, 57f)]
+        [InlineData(60f, -55f, 22f)]
+        public void PitchLimitsAreAbsoluteDegreesTranslatedIntoLevelOffsets(float angle, float min, float max)
+        {
+            var settings = new PitchSettings(5, 82, 1);
+            Assert.Equal(min, settings.Limit(angle, -10, true));
+            Assert.Equal(max, settings.Limit(angle, 30, false));
+        }
+
+        [Fact]
+        public void PitchLimitsGuardInversionAndNonfiniteValues()
+        {
+            var settings = new PitchSettings(85, -30, float.NaN);
+            Assert.Equal(0, settings.Low);
+            Assert.Equal(85, settings.High);
+            Assert.Equal(-10, settings.Limit(float.PositiveInfinity, -10, true));
+            Assert.Equal(30, settings.Limit(float.NaN, 30, false));
+            Assert.Equal(1, settings.Correction);
+        }
+
+        [Fact]
+        public void TerrainStrengthOnlyReducesTheUpwardCorrection()
+        {
+            Assert.Equal(-5f, new PitchSettings(5, 82, 1).WithTerrain(-35, -5));
+            Assert.Equal(-20f, new PitchSettings(5, 82, 0.5f).WithTerrain(-35, -5));
+            Assert.Equal(-35f, new PitchSettings(5, 82, 0).WithTerrain(-35, -5));
+            Assert.Equal(20f, new PitchSettings(5, 82, 0.3f).WithTerrain(20, -5));
+        }
+
+        [Fact]
+        public void BindingsValidateSyntaxAndPreserveOrderAcrossDevices()
+        {
+            var invalid = new List<string>();
+            var bindings = BindingPaths.Parse("<Keyboard>/equals, <Keyboard>/numpadPlus, <Gamepad>/dpad/up, " +
+                "<keyboard>/EQUALS, <Mouse>/leftButton, <Gamepad>/*, <Gamepad>/dpad//up, ", invalid.Add);
+            Assert.Equal(new[] { "<Keyboard>/equals", "<Keyboard>/numpadPlus", "<Gamepad>/dpad/up" }, bindings);
+            Assert.Equal(new[] { "<Mouse>/leftButton", "<Gamepad>/*", "<Gamepad>/dpad//up" }, invalid);
+            Assert.Empty(BindingPaths.Parse("", invalid.Add));
+        }
+
+        [Theory]
+        [InlineData("Gameplay", true, true)]
+        [InlineData("Inventory", true, false)]
+        [InlineData("PauseMenu", true, false)]
+        [InlineData("QuestLog", true, false)]
+        [InlineData("Console", true, false)]
+        [InlineData("Fishing", true, false)]
+        [InlineData("BuildingPlacement", true, false)]
+        [InlineData("Cutscene", false, false)]
+        [InlineData("LoadingScreen", false, false)]
+        [InlineData("Minigame", false, false)]
+        [InlineData("Credits", false, false)]
+        [InlineData("NewUnknownMode", false, false)]
+        public void ContextCanFreezeInputOrReturnProjectionToTheGame(string mode, bool projection, bool input)
+        {
+            var kind = ContextRules.Single(mode, ContextRules.Names(""));
+            Assert.Equal(projection, ContextRules.ProjectionAllowed(kind, true, true));
+            Assert.Equal(input, ContextRules.InputAllowed(kind, true, false, false));
+        }
+
+        [Fact]
+        public void GameplayStillRequiresOwnershipTrackingFocusAndNoUi()
+        {
+            Assert.False(ContextRules.ProjectionAllowed(ContextKind.Gameplay, false, true));
+            Assert.False(ContextRules.ProjectionAllowed(ContextKind.Gameplay, true, false));
+            Assert.False(ContextRules.InputAllowed(ContextKind.Gameplay, false, false, false));
+            Assert.False(ContextRules.InputAllowed(ContextKind.Gameplay, true, true, false));
+            Assert.True(ContextRules.InputAllowed(ContextKind.OptionalActivity, true, false, true));
+            Assert.Equal(ContextKind.Unknown, ContextRules.Combine(ContextKind.Gameplay, ContextKind.Unknown));
+            Assert.Equal(ContextKind.Scripted, ContextRules.Combine(ContextKind.Overlay, ContextKind.Scripted));
+        }
+
+        [Fact]
+        public void CompatibilityNamesRecognizeNewModesWithoutOverridingScriptedModes()
+        {
+            var extras = ContextRules.Names(" NewGameplay, Cutscene ");
+            Assert.Equal(ContextKind.Gameplay, ContextRules.Single("newgameplay", extras));
+            Assert.Equal(ContextKind.Scripted, ContextRules.Single("Cutscene", extras));
+            Assert.True(ContextRules.TrackingMode("FollowPlayer", extras));
+            Assert.False(ContextRules.TrackingMode("Cutscene", extras));
+        }
+
+        [Theory]
+        [InlineData("NaN")]
+        [InlineData("Infinity")]
+        [InlineData("-Infinity")]
+        [InlineData("-1")]
+        [InlineData("0")]
+        [InlineData("0,55")]
+        [InlineData("damaged")]
+        public void ModPreferenceRejectsInvalidNumericFiles(string text) => Assert.Null(ZoomPreference.Parse(text));
+
+        [Fact]
+        public void PreferencesRoundTripAndOnlyRestoreWhenEnabled()
+        {
+            var settings = new ZoomSettings(0.35f, 1.5f, 0.95f, 0.75f, 0.06f, 0.16f, 0.11f);
+            var saved = ZoomPreference.Parse(ZoomPreference.Serialize(0.58f));
+            Assert.Equal(0.58f, saved);
+            Assert.Equal(0.58f, settings.SessionStart(true, saved));
+            Assert.Equal(0.95f, settings.SessionStart(false, saved));
+            Assert.Equal(1.5f, settings.SessionStart(true, 2f));
+            Assert.Equal(0.95f, settings.SessionStart(true, float.NaN));
+        }
+
+        [Fact]
+        public void PersistenceDebouncesAndFlushesOnlyChangedTargets()
+        {
+            var preference = new ZoomPreference(1f, 1f);
+            preference.Observe(0.9f, 1);
+            preference.Observe(0.8f, 2);
+            Assert.False(preference.ShouldSave(3.4, true, false, false));
+            Assert.False(preference.ShouldSave(4, true, true, false));
+            Assert.False(preference.ShouldSave(4, false, false, true));
+            Assert.True(preference.ShouldSave(3.5, true, false, false));
+            Assert.True(preference.ShouldSave(2, true, false, true));
+            preference.Saved();
+            Assert.False(preference.ShouldSave(8, true, false, true));
+        }
+    }
+}

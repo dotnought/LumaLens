@@ -1,2 +1,83 @@
-# LumaLens
-Camera Mod for Luma Island
+# Luma Lens
+
+*See Luma Island your way.*
+
+Move the camera closer for exploration, back out to see more of the farm, and use the native vertical orbit to move between an overhead view and a lower angle. Tap to make a small zoom adjustment or hold to zoom continuously. The selected distance stays in place when you release the button and is remembered by default.
+
+## Install on Windows
+
+1. In Steam, right-click **Luma Island** and choose **Manage → Browse local files**.
+2. Install **BepInEx 5 for Windows x64 (Unity Mono)**. From the linked release, extract **BepInEx_win_x64_5.4.23.6.zip** next to the game EXE. If you already use a working BepInEx 5 installation, keep it. Launch and exit the game once to generate BepInEx folders. [BepInEx v5.4.23.6](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6)
+3. Download **LumaLens-v1.0.0.zip** from a successful workflow run and extract it into the same game folder. Merge the **BepInEx** folders so the DLL ends up at **BepInEx/plugins/LumaLens/LumaLens.dll**. [Build artifacts](https://github.com/dotnought/LumaLens/actions/workflows/build.yml)
+4. Launch Luma Island, load a save, and try either zoom button. The camera begins at the distance selected by your existing game settings on first use.
+
+The package contains the plugin DLL, a quick-start guide, and the MIT license. BepInEx and ConfigurationManager are installed separately.
+
+## Controls
+
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| Zoom in | Equals/Plus or Numpad Plus | Right stick click (R3) |
+| Zoom out | Minus or Numpad Minus | Left stick click (L3) |
+| Horizontal and vertical orbit | Existing game controls | Right stick axes |
+| Reset zoom | Unbound | Unbound |
+
+Use the **Equals** key by itself for zoom in. On a GameSir G7 Pro, use GameSir Nexus to assign **L5 → L3** and **R5 → R3** on the controller profile you use for Luma Island. These assignments send ordinary gamepad inputs. Xbox-compatible controllers and other devices exposed to Unity as paired gamepads can use the same bindings.
+
+## Configuration
+
+Open **BepInEx/config/io.github.dotnought.lumalens.cfg** in a text editor with the game closed. For live adjustments, install the BepInEx 5 version of ConfigurationManager into the game folder according to its instructions and open its menu with **F1** in-game. Button paths are editable strings in either interface. [BepInEx ConfigurationManager](https://github.com/BepInEx/BepInEx.ConfigurationManager/releases)
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| **General · Enabled** | On | Toggle the enhancements during play. |
+| **General · RememberZoom** | On | Store the selected zoom in the mod's own preference file. Turning it off skips reading and writing the preference. |
+| **General · ResetZoomNow** | Off | Set to true to return to the preferred distance. The setting clears itself. |
+| **Zoom · Minimum / Maximum** | 0.35× / 1.50× | Relative to the distance the game calculates for the current level, including its zoom slider. Hard limits are 0.10× and 3.00×. |
+| **Zoom · Preferred** | 1.00× | Initial distance when no saved preference is used. Reset returns to this value. |
+| **Zoom · TapAdjustment / HoldSpeed** | 0.06× / 0.75× per second | Set the tap increment and continuous adjustment speed. |
+| **Zoom · HoldDelaySeconds / SmoothingSeconds** | 0.16 s / 0.11 s | Set the time before continuous motion and how quickly the view follows the selected distance. |
+| **Camera · ExpandedPitch** | On | Extend the vertical range of the existing orbit controls. The game still applies its sensitivity and inversion settings. |
+| **Camera · LowestAngle / HighestAngle** | 5° / 82° | Set manual orbit bounds in degrees below horizontal. Native collision and terrain can still affect the final angle. |
+| **Camera · TerrainPitchStrength** | 1.00 | Retain native automatic upward pitch correction. Lower values reduce its effect where the supported camera calculation is available and may expose clipping. Keep the default if terrain is obscuring the view. |
+| **Camera · RestoreAfterScriptedCamera** | On | Restore the selected manual angle when the same local player and camera return to gameplay. Manual pitch preferences are limited to the running game. |
+| **Input · ZoomDuringFishingAndPlacement** | Off | Allow zoom during recognized fishing and placement activities when the active game input map can be inspected and its buttons do not overlap. |
+
+**Rebind a button** by setting a comma-separated list in **Input · ZoomIn**, **ZoomOut**, or **ResetZoom**. For example, `<Keyboard>/backspace, <Gamepad>/dpad/up` assigns both controls to the same action. Use Unity Input System paths to individual keyboard or gamepad buttons. Clear the setting to unbind the action. Opposing zoom commands cancel each other.
+
+The game's **Camera Zoom** slider still sets the native starting distance for each area's camera. Luma Lens applies one relative preference to that distance, so changing the slider or entering an interior recalculates the baseline. The mod does not edit the game's settings or save files.
+
+## Compatibility and troubleshooting
+
+Luma Lens targets the Windows Steam Unity Mono build and uses the camera members identified in the December 2026 game assemblies. The Release DLL compiles against public reference packages and its isolated tests run without Luma Island. The Windows build, physical controller pairing, and native camera behavior still need an in-game test.
+
+- **No controls after loading a save.** In **BepInEx/LogOutput.log**, look for the Luma Lens camera assembly, input initialization, Zoom and Pitch status, and **Local gameplay camera attached**. If the log identifies an unfamiliar context or camera mode during normal gameplay, report the two names. The advanced **AdditionalGameplayContexts** and **AdditionalTrackingModes** fields accept comma-separated names for confirmed ordinary gameplay.
+- **A stick click performs another action.** Check the log for native input overlap warnings and rebind the zoom action if needed. The mod does not reassign the game's controls. If you recently switched the active input scheme, use a regular gamepad control to confirm that the game recognizes the controller and then release and press the zoom button again.
+- **Menus, cutscenes, and minigames.** Zoom input is suspended in menus, during text entry and when paused or unfocused. Scripted or unrecognized camera modes and contexts use native framing. After a menu or device change, release any held zoom buttons before pressing again.
+- **Camera stays high near walls or slopes.** Native collision, tracking, and terrain remain active. Test on clear ground first. **TerrainPitchStrength** adjusts upward terrain correction only when the startup report lists that integration as available.
+- **Running another camera mod.** Test with one camera mod enabled at a time. Luma Lens has no dependency on Camera Control. Its startup log reports which native methods were patched and whether the installed game still exposes the expected camera members.
+
+The mod operates on the local tracking camera. It leaves rendering effects, camera shake, HUD, multiplayer state, and game saves to Luma Island. Low angles can expose more scenery and geometry. Multiplayer, ultrawide display behavior, transitions, and controller reconnects remain part of the in-game verification.
+
+## Uninstall
+
+Exit the game and remove **BepInEx/plugins/LumaLens**. To also erase the mod's settings and saved distance, delete **BepInEx/config/io.github.dotnought.lumalens.cfg** and **BepInEx/config/io.github.dotnought.lumalens.zoom**. The original camera will be used on the next launch.
+
+## Build, test, and package
+
+Use the .NET 8 SDK pinned in `global.json` and Python 3. Build and tests need internet access to restore the locked development dependencies once.
+
+```sh
+dotnet restore LumaLens.sln --locked-mode
+dotnet build LumaLens.sln -c Release --no-restore
+dotnet test LumaLens.sln -c Release --no-build --no-restore
+python3 scripts/package.py
+```
+
+The verified ZIP and its SHA-256 checksum appear in `dist/`. GitHub Actions runs the same steps on manual dispatch, branch pushes, pull requests to main, and version tags. A version tag must match the project version. Each successful run uploads the installation ZIP and the checksum as separate downloads.
+
+The plugin recognizes the active local camera and its native context before applying narrowly scoped Harmony patches. Zoom scales eligible reads of the native level-adjusted distance. Pitch translates the requested viewing angles into offsets from the level's base camera angle, and native camera controls continue to drive the orbit. Unity Input System buttons are read directly on the local player's paired controller and eligible keyboard. See [third-party notices](THIRD-PARTY-NOTICES.md) for the development references.
+
+## License and credits
+
+Luma Lens is [MIT licensed](LICENSE). The independently implemented integration uses the documented camera findings for `AzureValley.dll`. Credit to Feel Free Games for Luma Island, the BepInEx and HarmonyX contributors, and devopsdinosaur for the historical Camera Control reference.

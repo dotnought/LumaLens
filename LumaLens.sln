@@ -1,0 +1,35 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{7EEC88B7-0203-4AA9-B49A-56CDE6BD4EE2}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumaLens", "src\LumaLens\LumaLens.csproj", "{3355443C-B447-4381-A5AA-E0BBC60C820D}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{F74E9378-29B8-4B35-8D10-3F0000D5E966}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LumaLens.Tests", "tests\LumaLens.Tests\LumaLens.Tests.csproj", "{AB37989E-172D-4070-82CA-97C873B8440F}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{3355443C-B447-4381-A5AA-E0BBC60C820D}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3355443C-B447-4381-A5AA-E0BBC60C820D}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3355443C-B447-4381-A5AA-E0BBC60C820D}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3355443C-B447-4381-A5AA-E0BBC60C820D}.Release|Any CPU.Build.0 = Release|Any CPU
+		{AB37989E-172D-4070-82CA-97C873B8440F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{AB37989E-172D-4070-82CA-97C873B8440F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{AB37989E-172D-4070-82CA-97C873B8440F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{AB37989E-172D-4070-82CA-97C873B8440F}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{3355443C-B447-4381-A5AA-E0BBC60C820D} = {7EEC88B7-0203-4AA9-B49A-56CDE6BD4EE2}
+		{AB37989E-172D-4070-82CA-97C873B8440F} = {F74E9378-29B8-4B35-8D10-3F0000D5E966}
+	EndGlobalSection
+EndGlobal
