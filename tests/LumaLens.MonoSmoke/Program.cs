@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using LumaLens.Core;
 using LumaLens.Runtime;
 using Mono.Cecil;
 
@@ -33,6 +34,7 @@ namespace LumaLens.MonoSmoke
                 CheckAssembly(args[0], Path.GetFullPath(args[1]));
                 CheckHarmony();
                 CheckTrackingOrigin();
+                CheckCameraContinuity();
                 return 0;
             }
             catch (Exception error)
@@ -154,6 +156,63 @@ namespace LumaLens.MonoSmoke
             Console.WriteLine("Mono exercised the production position-read rewrite with shared focus and collision inputs.");
         }
 
+        private static void CheckCameraContinuity()
+        {
+            var fixture = new ContinuityFixture();
+            var render = typeof(ContinuityFixture).GetMethod(nameof(ContinuityFixture.Render),
+                BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var harmony = new Harmony("io.github.dotnought.lumalens.continuity-smoke");
+            try
+            {
+                harmony.Patch(render, transpiler: Hook(nameof(ContinuityTranspiler)));
+                fixture.Step("Player", 0f);
+                fixture.Pitch = 70f;
+                fixture.Yaw = 90f;
+                fixture.Distance = 12f;
+                fixture.Step("Inventory", 1f);
+                Require(fixture.ViewPitch == 20f && fixture.ViewYaw == 45f && fixture.ViewDistance == 4f,
+                    "An ordinary overlay must project the saved orbit and distance.");
+                Require(fixture.Pitch == 70f && fixture.Yaw == 90f && fixture.Distance == 12f,
+                    "The projected override must leave native interaction fields intact.");
+                fixture.Step("Fishing", 1.1f);
+                Require(fixture.ViewPitch == 20f && fixture.ViewDistance == 4f,
+                    "Changing compatible interactions must keep the same view.");
+                fixture.Step("Dialogue", 1.2f);
+                Require(fixture.ViewYaw == 45f, "Local dialogue must keep the selected yaw.");
+                fixture.Step("Cutscene", 2f);
+                Require(fixture.ViewPitch == 70f && fixture.ViewYaw == 90f && fixture.ViewDistance == 12f,
+                    "A cutscene must render its native camera state.");
+                fixture.Step("Player", 3f);
+                Require(fixture.ViewPitch == 70f && fixture.ViewDistance == 12f,
+                    "A scripted return must start at the native endpoint.");
+                fixture.Step("Player", 3.15f);
+                Require(Math.Abs(fixture.ViewPitch - 45f) < 0.01f && Math.Abs(fixture.ViewDistance - 9f) < 0.01f,
+                    "The gameplay camera must blend the stored orbit and the selected zoom.");
+                fixture.Step("Player", 3.4f);
+                Require(fixture.Pitch == 20f && fixture.Yaw == 45f && fixture.ViewDistance == 6f,
+                    "Restoration must commit only the selected orbit and keep the live native base distance.");
+            }
+            finally
+            {
+                harmony.UnpatchSelf();
+            }
+
+            Console.WriteLine("Mono exercised production continuity and orbit-read hooks across inventory, fishing, dialogue, and a scripted return.");
+        }
+
+        private static IEnumerable<CodeInstruction> ContinuityTranspiler(IEnumerable<CodeInstruction> instructions) =>
+            OrbitReadPatch.Rewrite(instructions,
+                typeof(ContinuityFixture).GetField(nameof(ContinuityFixture.Pitch), BindingFlags.Instance | BindingFlags.NonPublic),
+                typeof(Program).GetMethod(nameof(ReadFixturePitch), BindingFlags.Static | BindingFlags.NonPublic)!,
+                typeof(ContinuityFixture).GetField(nameof(ContinuityFixture.Yaw), BindingFlags.Instance | BindingFlags.NonPublic),
+                typeof(Program).GetMethod(nameof(ReadFixtureYaw), BindingFlags.Static | BindingFlags.NonPublic)!);
+
+        private static float ReadFixturePitch(ContinuityFixture fixture, float native) =>
+            fixture.Continuity.Projection?.Pitch ?? native;
+
+        private static float ReadFixtureYaw(ContinuityFixture fixture, float native) =>
+            fixture.Continuity.Projection?.Yaw ?? native;
+
         private static IEnumerable<CodeInstruction> FramingTranspiler(IEnumerable<CodeInstruction> instructions) =>
             PositionReadPatch.Rewrite(instructions,
                 typeof(FixtureTarget).GetProperty(nameof(FixtureTarget.Position))!.GetGetMethod()!,
@@ -219,6 +278,45 @@ namespace LumaLens.MonoSmoke
             {
                 [MethodImpl(MethodImplOptions.NoInlining)]
                 get => _position;
+            }
+        }
+
+        private sealed class ContinuityFixture
+        {
+            internal readonly CameraContinuity Continuity = new CameraContinuity();
+            internal float Pitch = 20f;
+            internal float Yaw = 45f;
+            internal float Distance = 8f;
+            internal float ViewPitch;
+            internal float ViewYaw;
+            internal float ViewDistance;
+
+            internal void Step(string name, float now)
+            {
+                var context = ContextRules.Classify(name, ContextRules.Names(""));
+                var mode = CameraContinuity.Classify(context, ContextRules.ProjectionAllowed(context, true, true),
+                    false, true, false, false);
+                Continuity.Step(mode, Read(), 0.5f, now, 0.3f, true, 360f);
+                Render();
+                if (Continuity.ReapplyOrbit is CameraPerspective restored)
+                {
+                    Pitch = restored.Pitch;
+                    Yaw = restored.Yaw;
+                    Continuity.CompleteRestore(Read());
+                }
+                else
+                    Continuity.Capture(Read());
+            }
+
+            private CameraPerspective Read() => new CameraPerspective(Pitch, Yaw, Distance, 0f);
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal void Render()
+            {
+                ViewPitch = Pitch;
+                ViewYaw = Yaw;
+                ViewDistance = Continuity.Projection?.Distance ??
+                    (Continuity.Mode == CameraViewMode.Native ? Distance : Distance * 0.5f);
             }
         }
 

@@ -14,7 +14,7 @@ namespace LumaLens
     {
         public const string Id = "io.github.dotnought.lumalens";
         public const string Name = "Luma Lens";
-        public const string Version = "1.0.3";
+        public const string Version = "1.0.4";
 
         private PluginSettings? _settings;
         private ZoomMotion? _zoom;

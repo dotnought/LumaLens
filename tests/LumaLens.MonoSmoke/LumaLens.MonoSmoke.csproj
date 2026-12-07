@@ -11,6 +11,10 @@
     <Reference Include="0Harmony" HintPath="$(BepInExCore)/0Harmony.dll" Private="false" />
     <Reference Include="Mono.Cecil" HintPath="$(BepInExCore)/Mono.Cecil.dll" Private="false" />
     <Compile Include="../../src/LumaLens/Runtime/PositionReadPatch.cs" Link="PositionReadPatch.cs" />
+    <Compile Include="../../src/LumaLens/Runtime/OrbitReadPatch.cs" Link="OrbitReadPatch.cs" />
+    <Compile Include="../../src/LumaLens/Core/CameraContinuity.cs" Link="CameraContinuity.cs" />
+    <Compile Include="../../src/LumaLens/Core/CameraMath.cs" Link="CameraMath.cs" />
+    <Compile Include="../../src/LumaLens/Core/ContextRules.cs" Link="ContextRules.cs" />
   </ItemGroup>
   <Target Name="RequireBepInExCore" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="!Exists('$(BepInExCore)/0Harmony.dll') Or !Exists('$(BepInExCore)/Mono.Cecil.dll')"

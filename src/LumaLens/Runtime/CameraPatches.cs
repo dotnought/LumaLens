@@ -17,6 +17,7 @@ namespace LumaLens.Runtime
         private readonly CameraRuntime _runtime;
         private readonly ManualLogSource _log;
         private TrackingOriginPatches? _framing;
+        private OrbitContinuityPatches? _continuity;
         private readonly Dictionary<MethodBase, Rewrite> _plans = new Dictionary<MethodBase, Rewrite>();
         private static readonly MethodInfo NativeMax = typeof(Mathf).GetMethod(nameof(Mathf.Max),
             new[] { typeof(float), typeof(float) })!;
@@ -117,10 +118,15 @@ namespace LumaLens.Runtime
                 _framing?.Dispose();
                 _log.LogWarning($"Adaptive framing could not inspect the native camera position: {error.Message}");
             }
+
+            _continuity = new OrbitContinuityPatches(_camera, _runtime, _log);
+            _continuity.Install(candidates[0]!.Method, candidates[1]?.Installed == true ? candidates[1]?.Method : null,
+                candidates[2]?.Installed == true ? candidates[2]?.Method : null);
         }
 
         public void Dispose()
         {
+            _continuity?.Dispose();
             _framing?.Dispose();
             _harmony.UnpatchSelf();
             if (ReferenceEquals(_instance, this))

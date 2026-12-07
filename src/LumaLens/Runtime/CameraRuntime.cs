@@ -14,6 +14,19 @@ namespace LumaLens.Runtime
         private readonly UiGuard? _ui;
         private readonly ZoomMotion _zoom;
         private readonly int _mainThread;
+        private readonly CameraContinuity _continuity = new CameraContinuity();
+        private object? _continuityCamera;
+        private Component? _continuityPlayer;
+        private Transform? _continuityTarget;
+        private float _lastKnownContextAt = float.NegativeInfinity;
+        private float _nextOverrideReport;
+        private string? _lastContinuityReason;
+        private float _nextContinuityReason;
+        private Vector3? _lastFocusOffset;
+        private Vector3? _focusBlendFrom;
+        private float _focusBlendStarted;
+        private float _focusBlendWeight;
+        private bool _presentationProbeFailed;
         private object? _activeCamera;
         private Transform? _activeTarget;
         private Component? _activePlayer;
@@ -71,6 +84,10 @@ namespace LumaLens.Runtime
         internal bool PitchPatched { get; set; }
         internal bool TerrainPatched { get; set; }
         internal bool FramingPatched { get; set; }
+        internal bool ContinuityPitch { get; set; }
+        internal bool ContinuityYaw { get; set; }
+        internal float ContinuityYawPeriod { get; set; }
+        private bool PreserveView => _settings.PreserveInteractions.Value;
         private bool HasCameraPatch => ZoomPatched || PitchPatched || FramingPatched;
 
         internal bool Enter(object camera, bool advance)
@@ -92,36 +109,113 @@ namespace LumaLens.Runtime
                 var status = _game.FindLocalTarget(camera, out var target);
                 if (advance)
                     _targetStatus = status;
-                if (status != CameraTargetStatus.Owned)
+                var preserve = PreserveView;
+                if (!preserve && _continuityCamera != null)
+                    ResetContinuity();
+
+                var knownCamera = preserve && ReferenceEquals(_continuityCamera, camera) &&
+                    _continuityPlayer is Behaviour knownPlayer && knownPlayer != null && knownPlayer.isActiveAndEnabled;
+                var owned = status == CameraTargetStatus.Owned;
+                if (!owned && !knownCamera)
                 {
                     if (ReferenceEquals(_activeCamera, camera))
                         Suspend(true);
                     return false;
                 }
 
-                var nativeContext = _game.ReadContext();
+                var nativeContext = _game.ReadContext(knownCamera ? _continuityPlayer : null);
                 var nativeMode = _game.ReadMode(camera);
                 _observedContext = nativeContext;
                 _observedMode = nativeMode;
                 var context = ContextRules.Classify(nativeContext, _settings.GameplayContexts);
                 var tracking = ContextRules.TrackingMode(nativeMode, _settings.CameraModes);
-                var projection = ContextRules.ProjectionAllowed(context, tracking, ownsTarget: true);
+                var eligible = ContextRules.ProjectionAllowed(context, tracking, owned);
+                var now = Time.realtimeSinceStartup;
+                var sameOwner = knownCamera && owned && ReferenceEquals(_continuityPlayer, _game.Player);
+                var briefLoss = now - _lastKnownContextAt <= 0.25f;
+                var missingTarget = knownCamera && briefLoss && status == CameraTargetStatus.NoTrackingTarget &&
+                    _continuityTarget != null && _continuity.HasSelection;
+                if (missingTarget)
+                    target = _continuityTarget;
+                var namedScript = ContextRules.ScriptedMode(nativeMode);
+                var presentation = preserve && owned && context == ContextKind.Gameplay &&
+                    HasContinuityPresentation();
+                var viewMode = preserve ? CameraContinuity.Classify(context, eligible, namedScript,
+                    (sameOwner && ReferenceEquals(_continuityTarget, target)) || missingTarget,
+                    briefLoss && (context == ContextKind.Unknown || context == ContextKind.Gameplay), presentation) :
+                    eligible ? CameraViewMode.Gameplay : CameraViewMode.Native;
+                var projection = viewMode != CameraViewMode.Native;
                 LogMode(nativeContext, nativeMode, projection, context);
+                if (preserve && _settings.Verbose.Value && (knownCamera || eligible) && now >= _nextContinuityReason)
+                {
+                    var reason = $"{nativeContext}/{nativeMode}/{status}, overlay={presentation} -> {viewMode}";
+                    if (reason != _lastContinuityReason)
+                    {
+                        _lastContinuityReason = reason;
+                        _nextContinuityReason = now + 0.25f;
+                        _log.LogInfo($"Camera eligibility changed ({reason}, input eligible={eligible && !presentation}).");
+                    }
+                }
+
                 if (!projection)
                 {
-                    if (ReferenceEquals(_activeCamera, camera))
+                    if (knownCamera)
+                    {
+                        var scripted = namedScript || context == ContextKind.Scripted;
+                        ReportContinuity(_continuity.Handoff(scripted));
+                        if (ReferenceEquals(_activeCamera, camera))
+                            Suspend(false, keepSelection: true, restorePitch: scripted);
+                    }
+                    else if (ReferenceEquals(_activeCamera, camera))
                         Suspend(true);
                     return false;
                 }
 
                 if (!ReferenceEquals(_activeCamera, camera) || !ReferenceEquals(_activeTarget, target))
                 {
-                    if (_activeCamera != null)
+                    if (_activeCamera != null && !sameOwner && !missingTarget)
                         Suspend(false);
+                    else if (sameOwner && !ReferenceEquals(_activeTarget, target))
+                    {
+                        if (_activeTarget != null && _lastFocusOffset.HasValue)
+                        {
+                            _focusBlendFrom = _lastFocusOffset;
+                            _focusBlendStarted = now;
+                            _focusBlendWeight = 0f;
+                            if (_settings.Verbose.Value)
+                                _log.LogInfo("Blending the focus between two targets owned by the same local player.");
+                        }
+                        _torsoRise = null;
+                        _measuredTorso = false;
+                    }
+
                     _activeCamera = camera;
                     _activeTarget = target;
-                    _activePlayer = _game.Player;
+                    _activePlayer = missingTarget ? _continuityPlayer : _game.Player;
                     _zoom.CancelInput();
+                }
+
+                if (preserve)
+                {
+                    if (!sameOwner && !missingTarget)
+                        ResetContinuity();
+                    _continuityCamera = camera;
+                    if (!missingTarget)
+                        _continuityPlayer = _game.Player;
+                    _continuityTarget = target;
+                    ClearResume();
+                    if (eligible)
+                        _lastKnownContextAt = now;
+                    if (_focusBlendFrom.HasValue)
+                    {
+                        _focusBlendWeight = CameraContinuity.BlendWeight(now - _focusBlendStarted, _settings.TransitionDuration.Value);
+                        if (_focusBlendWeight >= 1f)
+                        {
+                            _focusBlendFrom = null;
+                            if (_settings.Verbose.Value)
+                                _log.LogInfo("Completed the blend to the local tracking target.");
+                        }
+                    }
                 }
 
                 if (advance)
@@ -130,19 +224,25 @@ namespace LumaLens.Runtime
                 var pitch = PitchPatched && _settings.ExpandedPitch.Value;
                 if (!pitch && _snapshot)
                     RestoreNativePitch(false);
-                if (pitch && _resumeCamera != null)
+                if (!preserve && pitch && _resumeCamera != null)
                     ResumePitch(camera);
 
                 if (advance && Time.frameCount != _lastInputFrame)
                 {
                     _lastInputFrame = Time.frameCount;
-                    StepZoom(context);
+                    StepZoom(context, eligible && !presentation);
                 }
 
                 _scope = camera;
                 _scopePitch = pitch;
                 _scopeZoom = ZoomPatched && !_inputFailed;
                 _scopeUpdate = advance;
+                if (preserve && (advance || viewMode != _continuity.Mode))
+                {
+                    var native = ReadPerspective(camera, pitch);
+                    ReportContinuity(_continuity.Step(viewMode, native, _zoom.Current, now,
+                        _settings.TransitionDuration.Value, _settings.RestorePitch.Value, ContinuityYawPeriod));
+                }
                 return true;
             }
             catch (Exception exception)
@@ -159,7 +259,9 @@ namespace LumaLens.Runtime
 
             try
             {
-                if (succeeded && _scopePitch && _scope != null)
+                if (succeeded && _scopePitch && _scope != null &&
+                    (!PreserveView || (!ContextRules.ScriptedMode(_game.ReadMode(_scope)) &&
+                        ContextRules.Classify(_game.ReadContext(), _settings.GameplayContexts) != ContextKind.Scripted)))
                 {
                     _lastManual = _game.Pitch(_scope);
                     _lastBaseAngle = _game.BaseAngle(_scope);
@@ -175,6 +277,22 @@ namespace LumaLens.Runtime
                         _pivotElevation = 0f;
                     _appliedElevation = 0f;
                 }
+                if (succeeded && _scopeUpdate && PreserveView && _scope != null)
+                {
+                    ReportNativeOverride(_scope, _scopePitch);
+                    if (_continuity.Mode == CameraViewMode.Gameplay && IsStillGameplay(_scope))
+                    {
+                        if (_continuity.ReapplyOrbit is CameraPerspective restored)
+                        {
+                            _game.ReapplyOrbit(_scope, restored, _settings.Pitch, _scopePitch, ContinuityYaw);
+                            _continuity.CompleteRestore(ReadPerspective(_scope, _scopePitch));
+                            if (_settings.Verbose.Value)
+                                _log.LogInfo("Reapplied the saved native orbit to the local camera.");
+                        }
+                        else
+                            _continuity.Capture(ReadPerspective(_scope, _scopePitch));
+                    }
+                }
             }
             catch (Exception exception)
             {
@@ -189,8 +307,69 @@ namespace LumaLens.Runtime
             }
         }
 
-        internal float Distance(object camera, float original) =>
-            _scopeZoom && ReferenceEquals(_scope, camera) ? CameraMath.ScaleDistance(original, _zoom.Current) : original;
+        internal float Distance(object camera, float original)
+        {
+            if (ReferenceEquals(_scope, camera) && ZoomPatched && !_inputFailed &&
+                PreserveView && _continuity.Projection is CameraPerspective view &&
+                CameraMath.Finite(view.Distance) && view.Distance > 0f)
+                return view.Distance;
+
+            return _scopeZoom && ReferenceEquals(_scope, camera) ? CameraMath.ScaleDistance(original, _zoom.Current) : original;
+        }
+
+        internal float ProjectManualPitch(object camera, float native)
+        {
+            if (!_settings.ExpandedPitch.Value || !(ScopedView(camera) is CameraPerspective view))
+                return native;
+            var offset = view.Pitch - _game.BaseAngle(camera);
+            return CameraMath.Finite(offset) ? offset : native;
+        }
+
+        internal float ProjectYaw(object camera, float native) =>
+            ScopedView(camera) is CameraPerspective view && CameraMath.Finite(view.Yaw) ? view.Yaw : native;
+
+        private CameraPerspective? ScopedView(object camera) =>
+            PreserveView && ReferenceEquals(_scope, camera) ? _continuity.Projection : null;
+
+        private bool IsStillGameplay(object camera) =>
+            _game.StillTracks(camera) &&
+            ContextRules.Classify(_game.ReadContext(), _settings.GameplayContexts) == ContextKind.Gameplay &&
+            ContextRules.TrackingMode(_game.ReadMode(camera), _settings.CameraModes) &&
+            !HasContinuityPresentation();
+
+        private bool HasContinuityPresentation()
+        {
+            if (Time.timeScale <= 0f)
+                return true;
+            if (_presentationProbeFailed)
+                return false;
+
+            try
+            {
+                return _ui?.UiHasInput() == true || _input?.IsPresentationMap(_game.PairedInput) == true;
+            }
+            catch (Exception error)
+            {
+                _presentationProbeFailed = true;
+                _log.LogWarning($"Could not inspect optional menu input state for camera continuity: {error.Message}");
+                return false;
+            }
+        }
+
+        internal void ObserveNativeLook(object camera, float horizontal, float vertical)
+        {
+            if (!PreserveView || !ReferenceEquals(_scope, camera) ||
+                !(Math.Abs(horizontal) > 0.001f || Math.Abs(vertical) > 0.001f) ||
+                !_continuity.IsRestoring || !Application.isFocused ||
+                !IsStillGameplay(camera))
+                return;
+
+            if (_continuity.InterruptRestore() is CameraPerspective displayed)
+                _game.ReapplyOrbit(camera, displayed, _settings.Pitch, _settings.ExpandedPitch.Value, ContinuityYaw);
+        }
+
+        internal bool EnterContinuityTrace(object camera) =>
+            PreserveView && _continuity.Projection.HasValue && Enter(camera, false);
 
         internal float PitchLimit(object camera, float original, bool lower) =>
             _scopePitch && ReferenceEquals(_scope, camera)
@@ -206,12 +385,26 @@ namespace LumaLens.Runtime
         internal Vector3 TrackingPosition(Transform source, Vector3 position, object camera)
         {
             // Leave reads of the camera or any other world transform untouched in the same native method.
-            if (!CanRaiseTrackingPosition ||
-                !ReferenceEquals(_scope, camera) || source != _activeTarget || !CameraMath.Finite(position.y))
+            if (!ReferenceEquals(_scope, camera) || source != _activeTarget || !CameraMath.Finite(position.y))
+                return position;
+
+            if (PreserveView && _activePlayer != null)
+            {
+                var origin = _activePlayer.transform.position;
+                var offset = position - origin;
+                if (_focusBlendFrom is Vector3 from)
+                {
+                    offset = Vector3.Lerp(from, offset, _focusBlendWeight);
+                    position = origin + offset;
+                }
+                _lastFocusOffset = offset;
+            }
+
+            if (!CanRaiseTrackingPosition)
                 return position;
 
             var nativeY = position.y;
-            position.y = nativeY + Math.Min(_pivotElevation, _settings.Framing.MaximumHeight);
+            position.y = nativeY + Math.Min(ProjectedElevation, _settings.Framing.MaximumHeight);
             _appliedElevation = position.y - nativeY;
             if (!_reportedFramingApplied)
             {
@@ -234,7 +427,59 @@ namespace LumaLens.Runtime
         }
 
         private bool CanRaiseTrackingPosition =>
-            _pivotElevation > 0f && _settings.Framing.Enabled && _settings.Framing.MaximumHeight > 0f;
+            ProjectedElevation > 0f && _settings.Framing.Enabled && _settings.Framing.MaximumHeight > 0f;
+
+        private float ProjectedElevation =>
+            PreserveView && _continuity.Projection is CameraPerspective view ? view.Elevation : _pivotElevation;
+
+        private CameraPerspective ReadPerspective(object camera, bool pitch) =>
+            _game.ReadPerspective(camera, FramingPatched ? _pivotElevation : 0f,
+                pitch && ContinuityPitch, ContinuityYaw, ZoomPatched && !_inputFailed);
+
+        private void ReportContinuity(CameraViewEvent events)
+        {
+            if (!_settings.Verbose.Value || events == CameraViewEvent.None)
+                return;
+            if ((events & CameraViewEvent.Held) != 0)
+                _log.LogInfo("Held the selected camera perspective for a local interaction.");
+            if ((events & CameraViewEvent.Handoff) != 0)
+                _log.LogInfo("Returned projection to the native camera while retaining the saved perspective.");
+            if ((events & CameraViewEvent.BlendStarted) != 0)
+                _log.LogInfo("Started a camera continuity blend.");
+            if ((events & CameraViewEvent.BlendEnded) != 0)
+                _log.LogInfo("Completed the camera continuity blend.");
+        }
+
+        private void ReportNativeOverride(object camera, bool pitch)
+        {
+            if (!_settings.Verbose.Value || _continuity.Mode != CameraViewMode.Interaction ||
+                !(_continuity.Projection is CameraPerspective view) || Time.realtimeSinceStartup < _nextOverrideReport)
+                return;
+            var native = ReadPerspective(camera, pitch).WithZoom(_zoom.Current);
+            if (!Different(native.Pitch, view.Pitch) && !Different(native.Yaw, view.Yaw) &&
+                !Different(native.Distance, view.Distance))
+                return;
+
+            _nextOverrideReport = Time.realtimeSinceStartup + 1f;
+            _log.LogInfo(FormattableString.Invariant(
+                $"Native interaction changed camera inputs (native/held pitch {native.Pitch:F2}/{view.Pitch:F2}, yaw {native.Yaw:F2}/{view.Yaw:F2}, distance {native.Distance:F2}/{view.Distance:F2})."));
+        }
+
+        private static bool Different(float a, float b) =>
+            CameraMath.Finite(a) && CameraMath.Finite(b) && Math.Abs(a - b) > 0.01f;
+
+        private void ResetContinuity()
+        {
+            _continuity.Reset();
+            _continuityCamera = null;
+            _continuityPlayer = null;
+            _continuityTarget = null;
+            _lastKnownContextAt = float.NegativeInfinity;
+            _lastContinuityReason = null;
+            _nextContinuityReason = 0f;
+            _lastFocusOffset = null;
+            _focusBlendFrom = null;
+        }
 
         private void StepFraming(object camera, bool pitch)
         {
@@ -357,7 +602,7 @@ namespace LumaLens.Runtime
 
         internal void Stop() => Suspend(false);
 
-        private void StepZoom(ContextKind context)
+        private void StepZoom(ContextKind context, bool cameraInputEligible)
         {
             if (!ZoomPatched || _input == null || _inputFailed)
                 return;
@@ -366,7 +611,7 @@ namespace LumaLens.Runtime
             {
                 var uiOpen = _ui?.UiHasInput() ?? Time.timeScale <= 0f;
                 var allowOptional = _settings.ActivityZoom.Value;
-                var eligible = ContextRules.InputAllowed(context, Application.isFocused, uiOpen, allowOptional);
+                var eligible = cameraInputEligible && ContextRules.InputAllowed(context, Application.isFocused, uiOpen, allowOptional);
                 if (eligible && _input.Refresh(_game.PairedInput, _settings))
                     _zoom.CancelInput();
                 if (!eligible || _input.NativeOverlay || (context == ContextKind.OptionalActivity && !_input.ActivitySafe))
@@ -402,7 +647,7 @@ namespace LumaLens.Runtime
             }
         }
 
-        private void Suspend(bool resume)
+        private void Suspend(bool resume, bool keepSelection = false, bool restorePitch = true)
         {
             if (GameCamera.Alive(_activeCamera))
             {
@@ -410,7 +655,14 @@ namespace LumaLens.Runtime
                 _eligibilityReportAt = Time.realtimeSinceStartup + 10f;
             }
 
-            RestoreNativePitch(resume);
+            if (restorePitch)
+                RestoreNativePitch(resume);
+            else
+                _snapshot = false;
+            if (!keepSelection)
+                ResetContinuity();
+            _lastFocusOffset = null;
+            _focusBlendFrom = null;
             _activeCamera = null;
             _activeTarget = null;
             _activePlayer = null;
@@ -442,7 +694,9 @@ namespace LumaLens.Runtime
                 _resumeAngle = _lastBaseAngle + _lastManual;
             }
 
-            _game.LeaveExpandedPitch(camera, _lastManual, _lastTraced);
+            var pitchRestored = _game.LeaveExpandedPitch(camera, _lastManual, _lastTraced);
+            if (pitchRestored && _settings.Verbose.Value)
+                _log.LogInfo("Restored the pitch to the native range for the camera handoff.");
         }
 
         private void ResumePitch(object camera)
@@ -481,7 +735,7 @@ namespace LumaLens.Runtime
                     "If this is ordinary local gameplay, check the documented compatibility settings.");
             }
 
-            if (_settings.Verbose.Value &&
+            if (!PreserveView && _settings.Verbose.Value &&
                 (_loggedContext != context || _loggedMode != mode || _loggedProjection != project))
             {
                 _loggedContext = context;

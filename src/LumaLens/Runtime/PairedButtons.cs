@@ -68,6 +68,10 @@ namespace LumaLens.Runtime
         internal bool HasActivePlayerInput => _owner != null;
         internal bool HasZoomBindings => _in.Count > 0 || _out.Count > 0;
 
+        internal bool IsPresentationMap(object? owner) =>
+            owner is Behaviour player && player != null && player.isActiveAndEnabled &&
+            _playerInput.IsInstanceOfType(player) && _conflicts?.IsPresentationMap(player) == true;
+
         internal bool Refresh(object? owner, PluginSettings settings)
         {
             _nextDevices.Clear();
@@ -223,6 +227,8 @@ namespace LumaLens.Runtime
         {
             private static readonly HashSet<string> UiMaps = ContextRules.Names(
                 "UI, UserInterface, Menu, Menus, MenuNavigation, MenuControls, Interface, UI Controls");
+            private static readonly HashSet<string> InteractionMaps = ContextRules.Names(
+                "Dialog, Dialogue, Inventory, Blueprint, Placement, Pause, Fishing");
             private readonly Func<object?, object> _map;
             private readonly Func<object?, string> _mapName;
             private readonly Func<object?, string> _actionName;
@@ -250,6 +256,15 @@ namespace LumaLens.Runtime
 
             internal bool ActivitySafe { get; private set; }
             internal bool NativeOverlay { get; private set; }
+
+            internal bool IsPresentationMap(object owner)
+            {
+                var map = _map(owner);
+                if (map == null)
+                    return false;
+                var name = _mapName(map);
+                return UiMaps.Contains(name) || InteractionMaps.Contains(name);
+            }
 
             internal void Forget()
             {

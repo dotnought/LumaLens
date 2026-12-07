@@ -14,6 +14,8 @@ namespace LumaLens
         internal readonly ConfigEntry<bool> RememberZoom;
         internal readonly ConfigEntry<bool> ExpandedPitch;
         internal readonly ConfigEntry<bool> RestorePitch;
+        internal readonly ConfigEntry<bool> PreserveInteractions;
+        internal readonly ConfigEntry<float> TransitionDuration;
         internal readonly ConfigEntry<bool> ActivityZoom;
         internal readonly ConfigEntry<bool> Verbose;
         internal readonly ConfigEntry<bool> Reset;
@@ -62,6 +64,11 @@ namespace LumaLens
                 "Influence of automatic upward terrain pitch in the supported camera update. 1 preserves native behavior. Lower values can increase clipping.");
             RestorePitch = file.Bind("Camera", "RestoreAfterScriptedCamera", true,
                 "Restore the selected manual angle when the same local player and camera return from a scripted view.");
+
+            PreserveInteractions = file.Bind("Camera", "PreserveCameraDuringInteractions", true,
+                "Keep the selected camera perspective during compatible local menus and interactions.");
+            TransitionDuration = Number("Camera", "CameraTransitionDuration", CameraContinuity.DefaultDuration, 0f,
+                CameraContinuity.MaximumDuration, "Seconds to blend back to the selected camera after an interaction or scripted handoff.");
 
             _adaptivePivot = file.Bind("Framing", "AdaptivePivotElevation", true,
                 "Raise the tracking pivot toward the local character's torso at shallow viewing angles.");

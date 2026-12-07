@@ -35,8 +35,12 @@ namespace LumaLens.Runtime
         private readonly Action<object, float>? _writePitch;
         private readonly Action<object, float>? _writeTraced;
         private readonly Func<object?, float>? _baseAngle;
+        private readonly Func<object?, float>? _readDistance;
+        private readonly Func<object?, float>? _readYaw;
+        private readonly Action<object, float>? _writeYaw;
         private Component? _player;
         private Component? _contextOwner;
+        private Component? _contextPlayer;
         private object? _lastTarget;
         private Transform? _targetTransform;
         private Type? _targetAdapterType;
@@ -83,6 +87,7 @@ namespace LumaLens.Runtime
             MaxPitch = MemberAccess.Field(camera, "m_maxPitch", typeof(float));
             ManualPitch = MemberAccess.Field(camera, "m_pitch", typeof(float));
             TracedPitch = MemberAccess.Field(camera, "m_pitch_traced", typeof(float));
+            Yaw = MemberAccess.Field(camera, "m_axisRotation", typeof(float));
             _baseAngle = ReadFloat(MemberAccess.Field(camera, "m_angle", typeof(float)));
             _readMin = ReadFloat(MinPitch);
             _readMax = ReadFloat(MaxPitch);
@@ -90,6 +95,9 @@ namespace LumaLens.Runtime
             _readTraced = ReadFloat(TracedPitch);
             _writePitch = WriteFloat(ManualPitch);
             _writeTraced = WriteFloat(TracedPitch);
+            _readDistance = ReadFloat(Distance);
+            _readYaw = ReadFloat(Yaw);
+            _writeYaw = WriteFloat(Yaw);
 
             log.LogInfo($"Camera API: {camera.FullName}; local target proof: {CanIdentifyPlayer}; PlayerInput field: {_playerInput != null}.");
             log.LogInfo($"Native contexts: {_context?.Declared ?? "CurrentMode unavailable"}; " +
@@ -110,6 +118,8 @@ namespace LumaLens.Runtime
         internal FieldInfo? MaxPitch { get; }
         internal FieldInfo? ManualPitch { get; }
         internal FieldInfo? TracedPitch { get; }
+        internal FieldInfo? Yaw { get; }
+        internal bool CanRestoreYaw => _writeYaw != null;
         internal bool CanReadPlayerInput => _playerInput != null;
         internal bool CanIdentifyPlayer => _localPlayer != null && _trackingTarget != null && _context != null && _mode != null;
         internal bool CanReadNativePitch => _baseAngle != null && _readPitch != null && _readTraced != null;
@@ -182,6 +192,7 @@ namespace LumaLens.Runtime
             _targetTransform = null;
             _player = null;
             _contextOwner = null;
+            _contextPlayer = null;
             _retryTargetAt = 0f;
             _retryContextAt = 0f;
             _rendererOwner = null;
@@ -234,14 +245,31 @@ namespace LumaLens.Runtime
 
         internal string ReadMode(object camera) => _mode?.Read(camera) ?? "";
 
-        internal string ReadContext()
+        internal bool StillTracks(object camera)
+        {
+            var target = _trackingTarget?.Invoke(camera);
+            return Alive(target) && (ReferenceEquals(target, _lastTarget) ||
+                (_targetTransform != null && ToTransform(target) == _targetTransform));
+        }
+
+        internal string ReadContext(Component? previousLocalPlayer = null)
         {
             if (_context == null)
                 return "";
-            if (!_context.IsStatic && !Alive(_contextOwner))
+            if (!_context.IsStatic)
             {
+                var player = Player ?? previousLocalPlayer;
+                if (player == null)
+                    return "";
+                if (!ReferenceEquals(_contextPlayer, player))
+                {
+                    _contextPlayer = player;
+                    _contextOwner = null;
+                    _retryContextAt = 0f;
+                }
+
                 // The player can become the tracking target before its context component is created.
-                if (Player is Component player && Time.realtimeSinceStartup >= _retryContextAt)
+                if (!Alive(_contextOwner) && Time.realtimeSinceStartup >= _retryContextAt)
                 {
                     _retryContextAt = Time.realtimeSinceStartup + 1f;
                     _contextOwner = player.GetComponent(_contextManager!) ?? player.GetComponentInParent(_contextManager!);
@@ -257,18 +285,40 @@ namespace LumaLens.Runtime
         internal float Traced(object camera) => _readTraced!(camera);
         internal void SetPitch(object camera, float value) => _writePitch!(camera, value);
 
-        internal void LeaveExpandedPitch(object camera, float manual, float traced)
+        internal CameraPerspective ReadPerspective(object camera, float elevation, bool pitch, bool yaw, bool zoom) =>
+            new CameraPerspective(pitch && CanReadNativePitch ? BaseAngle(camera) + Pitch(camera) : float.NaN,
+                yaw ? _readYaw?.Invoke(camera) ?? float.NaN : float.NaN,
+                zoom ? _readDistance?.Invoke(camera) ?? float.NaN : float.NaN, elevation);
+
+        internal void ReapplyOrbit(object camera, CameraPerspective view, PitchSettings settings, bool pitch, bool yaw)
+        {
+            if (pitch && _baseAngle != null && _writePitch != null &&
+                CameraMath.Finite(view.Pitch) && CameraMath.Finite(BaseAngle(camera)))
+                _writePitch(camera, (float)CameraMath.Clamp(view.Pitch, settings.Low, settings.High) - BaseAngle(camera));
+            if (yaw && CameraMath.Finite(view.Yaw))
+                _writeYaw?.Invoke(camera, view.Yaw);
+        }
+
+        internal bool LeaveExpandedPitch(object camera, float manual, float traced)
         {
             var min = _readMin!(camera);
             var max = _readMax!(camera);
             if (!CameraMath.Finite(min) || !CameraMath.Finite(max) || min > max)
-                return;
+                return false;
 
             // A script that has already installed a new pitch keeps its value.
+            var restored = false;
             if (_readPitch!(camera) == manual && CameraMath.Finite(manual) && (manual < min || manual > max))
+            {
                 _writePitch!(camera, (float)CameraMath.Clamp(manual, min, max));
+                restored = true;
+            }
             if (_readTraced!(camera) == traced && CameraMath.Finite(traced) && (traced < min || traced > max))
+            {
                 _writeTraced!(camera, (float)CameraMath.Clamp(traced, min, max));
+                restored = true;
+            }
+            return restored;
         }
 
         internal static bool Alive(object? value) => value is Object unity ? unity != null : value != null;

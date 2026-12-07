@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+- Keep the selected local orbit, zoom, and pivot during compatible menus and interactions while checking camera input separately.
+- Retain the selected perspective through brief tracking gaps. Blend back from native camera handoffs using real time, and preserve native control of cutscenes and incompatible targets.
+- Add live continuity settings and verbose diagnostics for eligibility, native camera overrides, and transitions.
+
 ## 1.0.3
 
 - Drive adaptive framing with the render camera's forward vector after the native camera update. A level view gets the full lift and an overhead view uses the original pivot.

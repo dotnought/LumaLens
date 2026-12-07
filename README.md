@@ -8,11 +8,11 @@ Shallow views raise the camera's tracking pivot toward the character's torso for
 
 ## Install on Windows
 
-**Updating Luma Lens?** When you're done playing, close Luma Island and replace `BepInEx/plugins/LumaLens/LumaLens.dll` with the DLL at the same path inside the v1.0.3 ZIP. Launch the game and load a save. Your existing BepInEx installation and Luma Lens settings are used automatically.
+**Updating Luma Lens?** When you're done playing, close Luma Island and replace `BepInEx/plugins/LumaLens/LumaLens.dll` with the DLL at the same path inside the v1.0.4 ZIP. Launch the game and load a save. Your existing BepInEx installation and Luma Lens settings are used automatically.
 
 1. In Steam, right-click **Luma Island** and choose **Manage → Browse local files**.
 2. Install **BepInEx 5 for Windows x64 (Unity Mono)**. From the linked release, extract **BepInEx_win_x64_5.4.23.6.zip** next to the game EXE. If you already use a working BepInEx 5 installation, keep it. Launch and exit the game once to generate BepInEx folders. [BepInEx v5.4.23.6](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6)
-3. Download **LumaLens-v1.0.3.zip** from a successful workflow run and extract it into the same game folder. Merge the **BepInEx** folders so the DLL ends up at **BepInEx/plugins/LumaLens/LumaLens.dll**. [Build artifacts](https://github.com/dotnought/LumaLens/actions/workflows/build.yml)
+3. Download **LumaLens-v1.0.4.zip** from a successful workflow run and extract it into the same game folder. Merge the **BepInEx** folders so the DLL ends up at **BepInEx/plugins/LumaLens/LumaLens.dll**. [Build artifacts](https://github.com/dotnought/LumaLens/actions/workflows/build.yml)
 4. Launch Luma Island, load a save, and try either zoom button. The camera begins at the distance selected by your existing game settings on first use.
 
 The package contains the plugin DLL, a quick-start guide, and the MIT license. BepInEx and ConfigurationManager are installed separately.
@@ -45,6 +45,8 @@ Open **BepInEx/config/io.github.dotnought.lumalens.cfg** in a text editor with t
 | **Camera · LowestAngle / HighestAngle** | 5° / 82° | Set manual orbit bounds in degrees below horizontal. Native collision and terrain can still affect the final angle. |
 | **Camera · TerrainPitchStrength** | 1.00 | Retain native automatic upward pitch correction. Lower values reduce its effect where the supported camera calculation is available and may expose clipping. Keep the default if terrain is obscuring the view. |
 | **Camera · RestoreAfterScriptedCamera** | On | Restore the selected manual angle when the same local player and camera return to gameplay. Manual pitch preferences are limited to the running game. |
+| **Camera · PreserveCameraDuringInteractions** | On | Hold the selected view through compatible local menus and activities while honoring camera input restrictions. Turn this off for v1.0.3 context handling. |
+| **Camera · CameraTransitionDuration** | 0.30 s | Real-time duration of a compatible focus blend or a return to the selected view. Accepts 0–2 seconds. |
 | **Framing · AdaptivePivotElevation** | On | Elevate the native tracking pivot at shallow angles. Switch off to restore the v1.0.1 framing. |
 | **Framing · MaximumPivotHeight** | 0.90 world units | Upper limit for the lift. The character's collision body can lower this value to match its torso height. Zero restores native framing. |
 | **Framing · FullElevationAngle** | 15° | Apply the full lift at this angle below horizontal and at shallower angles. |
@@ -57,15 +59,18 @@ Framing reads the render camera's forward vector after the native camera update,
 
 The game's **Camera Zoom** slider still sets the native starting distance for each area's camera. Luma Lens applies one relative preference to that distance, so changing the slider or entering an interior recalculates the baseline. The mod does not edit the game's settings or save files.
 
+Camera continuity keeps the last gameplay perspective while an interaction still uses the same local camera. Brief context and tracking gaps retain the saved view. Cutscenes, loading screens, and other incompatible tracking targets use the native camera. When the same local camera returns, its orbit and zoom blend back toward the saved view. Native focus offsets, terrain correction, and collision traces continue to shape the result.
+
 ## Compatibility and troubleshooting
 
-Luma Lens targets the Windows Steam Unity Mono build. Zoom and expanded pitch were confirmed in-game on Luma Island 1.2.1.27737 with Unity 2022.3.62f2 and BepInEx 5.4.23.6. The v1.0.3 framing correction addresses the reversed response reported in v1.0.2. The corrected angle measurement passed automated tests and still needs an in-game check.
+Luma Lens targets the Windows Steam Unity Mono build. Zoom, expanded pitch, and v1.0.3 adaptive framing were confirmed in-game on Luma Island 1.2.1.27737 with Unity 2022.3.62f2 and BepInEx 5.4.23.6. The v1.0.4 continuity changes passed automated and Mono fixture tests. Compatibility with individual live interactions still needs an in-game check.
 
 - **No controls after loading a save.** In **BepInEx/LogOutput.log**, look for the Luma Lens camera assembly, Harmony runtime, Zoom and Pitch status, and **Local gameplay camera attached**. If attachment is delayed, **Waiting for a local gameplay camera** identifies the last check that blocked it. The advanced **AdditionalGameplayContexts** and **AdditionalTrackingModes** fields accept comma-separated names for confirmed ordinary gameplay.
 - **A stick click performs another action.** Check the log for native input overlap warnings and rebind the zoom action if needed. The mod does not reassign the game's controls. If you recently switched the active input scheme, use a regular gamepad control to confirm that the game recognizes the controller and then release and press the zoom button again.
-- **Menus, cutscenes, and minigames.** Zoom input is suspended in menus, during text entry and when paused or unfocused. Scripted or unrecognized camera modes and contexts use native framing. After a menu or device change, release any held zoom buttons before pressing again.
+- **Menus, cutscenes, and minigames.** Zoom input is suspended in menus, during text entry and when paused or unfocused. The mod can retain the local view during those menus, and genuine scripted views use native framing. After a menu or device change, release any held zoom buttons before pressing again.
 - **Camera stays high near walls or slopes.** Native collision, tracking, and terrain remain active. Test on clear ground first. **TerrainPitchStrength** adjusts upward terrain correction only when the startup report lists that integration as available.
 - **Framing at low angles.** Enable **General · VerboseDiagnostics** for a sample about once per second in **BepInEx/LogOutput.log**. Each sample shows the render camera name, native base angle, manual and traced pitch, reconstructed angle, rendered angle, torso rise, height cap, and requested and applied lift. Applied lift describes the native tracking reads since the previous update, and next lift shows what the newly sampled angle will apply.
+- **Camera changes during interactions.** **VerboseDiagnostics** also reports eligibility changes, native orbit overrides, handoffs, and blends. The startup log identifies which native orbit channels were validated on your build.
 - **Running another camera mod.** Test with one camera mod enabled at a time. Luma Lens has no dependency on Camera Control. Its startup log reports which native methods were patched and whether the installed game still exposes the expected camera members.
 
 The mod operates on the local tracking camera. It leaves rendering effects, camera shake, HUD, multiplayer state, and game saves to Luma Island. Low angles can expose more scenery and geometry. Multiplayer, ultrawide display behavior, transitions, and controller reconnects remain part of the in-game verification.

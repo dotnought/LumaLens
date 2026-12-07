@@ -87,6 +87,8 @@ namespace LumaLens.Core
         internal static bool TrackingMode(string mode, HashSet<string> extra) =>
             !Scripted.Contains(mode) && !Overlay.Contains(mode) && (Tracking.Contains(mode) || extra.Contains(mode));
 
+        internal static bool ScriptedMode(string mode) => Scripted.Contains(mode);
+
         internal static bool ProjectionAllowed(ContextKind context, bool tracking, bool ownsTarget) =>
             tracking && ownsTarget && (context == ContextKind.Gameplay ||
                 context == ContextKind.OptionalActivity || context == ContextKind.Overlay);
