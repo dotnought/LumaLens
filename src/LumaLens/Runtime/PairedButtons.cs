@@ -65,6 +65,8 @@ namespace LumaLens.Runtime
 
         internal bool ActivitySafe => _conflicts?.ActivitySafe == true;
         internal bool NativeOverlay => _conflicts?.NativeOverlay == true;
+        internal bool HasActivePlayerInput => _owner != null;
+        internal bool HasZoomBindings => _in.Count > 0 || _out.Count > 0;
 
         internal bool Refresh(object? owner, PluginSettings settings)
         {

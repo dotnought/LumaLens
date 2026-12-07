@@ -14,7 +14,7 @@ namespace LumaLens
     {
         public const string Id = "io.github.dotnought.lumalens";
         public const string Name = "Luma Lens";
-        public const string Version = "1.0.0";
+        public const string Version = "1.0.1";
 
         private PluginSettings? _settings;
         private ZoomMotion? _zoom;
@@ -97,7 +97,10 @@ namespace LumaLens
             try
             {
                 if (enabledCheck)
+                {
                     _runtime?.SetEnabledState();
+                    _runtime?.ReportWaitingForCamera();
+                }
                 else if (sceneChanged)
                     _runtime?.SceneChanged();
                 else

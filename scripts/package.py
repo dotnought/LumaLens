@@ -9,8 +9,10 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "src" / "LumaLens"
-VERSION = ET.parse(PLUGIN / "LumaLens.csproj").findtext("PropertyGroup/Version")
-DLL = PLUGIN / "bin" / "Release" / "netstandard2.0" / "LumaLens.dll"
+PROJECT = ET.parse(PLUGIN / "LumaLens.csproj")
+VERSION = PROJECT.findtext("PropertyGroup/Version")
+FRAMEWORK = PROJECT.findtext("PropertyGroup/TargetFramework")
+DLL = PLUGIN / "bin" / "Release" / FRAMEWORK / "LumaLens.dll"
 PAYLOAD = {
     "BepInEx/plugins/LumaLens/LumaLens.dll": DLL,
     "README.txt": ROOT / "README.txt",

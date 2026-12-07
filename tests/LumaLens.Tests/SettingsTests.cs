@@ -91,6 +91,53 @@ namespace LumaLens.Tests
         }
 
         [Theory]
+        [InlineData("Player", true, true, true)]
+        [InlineData("Placement", true, false, true)]
+        [InlineData("UI", true, false, false)]
+        [InlineData("Minigame", false, false, false)]
+        [InlineData("Spray", true, false, false)]
+        [InlineData("Throw", true, false, false)]
+        [InlineData("Fishing", true, false, true)]
+        [InlineData("Cutscene", false, false, false)]
+        [InlineData("LoadingScreen", false, false, false)]
+        [InlineData("Inventory", true, false, false)]
+        [InlineData("Blueprint", true, false, true)]
+        [InlineData("Pause", true, false, false)]
+        [InlineData("QuestLog", true, false, false)]
+        [InlineData("Gesture", true, false, false)]
+        [InlineData("Credits", false, false, false)]
+        [InlineData("Minimap", true, false, false)]
+        [InlineData("PirateMinigame", false, false, false)]
+        [InlineData("UGCView", false, false, false)]
+        public void ReportedGameContextsAreHandledInBothNativeCameraModes(string contextName, bool projection,
+            bool zoomInput, bool activityInput)
+        {
+            var noOverrides = ContextRules.Names("");
+            var context = ContextRules.Classify(contextName, noOverrides);
+            // Built-in classifications take precedence over the compatibility options.
+            Assert.Equal(context, ContextRules.Classify(contextName, ContextRules.Names(contextName)));
+            foreach (var name in new[] { "Fixed", "Accelerated" })
+            {
+                var tracking = ContextRules.TrackingMode(name, noOverrides);
+                Assert.True(tracking);
+                Assert.Equal(projection, ContextRules.ProjectionAllowed(context, tracking, ownsTarget: true));
+                Assert.False(ContextRules.ProjectionAllowed(context, tracking, ownsTarget: false));
+                Assert.Equal(zoomInput, ContextRules.InputAllowed(context, focused: true, uiOpen: false, allowOptional: false));
+                Assert.Equal(activityInput, ContextRules.InputAllowed(context, focused: true, uiOpen: false, allowOptional: true));
+            }
+        }
+
+        [Fact]
+        public void CombinedNativeContextsDoNotAllowScriptedOrUnknownViews()
+        {
+            var noOverrides = ContextRules.Names("");
+            Assert.Equal(ContextKind.Scripted, ContextRules.Classify("Player, UI, Cutscene", noOverrides));
+            Assert.Equal(ContextKind.Unknown, ContextRules.Classify("Player, UI, FutureFlag", noOverrides));
+            Assert.Equal(ContextKind.Overlay, ContextRules.Classify("Placement, UI", noOverrides));
+            Assert.Equal(ContextKind.OptionalActivity, ContextRules.Classify("Player, Fishing", noOverrides));
+        }
+
+        [Theory]
         [InlineData("NaN")]
         [InlineData("Infinity")]
         [InlineData("-Infinity")]

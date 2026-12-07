@@ -7,10 +7,20 @@ using Object = UnityEngine.Object;
 
 namespace LumaLens.Runtime
 {
+    internal enum CameraTargetStatus
+    {
+        NoUpdate,
+        InactiveController,
+        InactiveRenderer,
+        NoTrackingTarget,
+        NoTargetTransform,
+        NoLocalOwner,
+        Owned
+    }
+
     internal sealed class GameCamera
     {
         private readonly Type? _localPlayer;
-        private readonly ManualLogSource _log;
         private readonly Type? _contextManager;
         private readonly Func<object?, bool>? _consoleActive;
         private readonly Func<object?, object>? _trackingTarget;
@@ -32,12 +42,11 @@ namespace LumaLens.Runtime
         private Type? _targetAdapterType;
         private Func<object?, Transform>? _targetAdapter;
         private float _retryTargetAt;
-        private bool _loggedUnownedTarget;
+        private float _retryContextAt;
 
         internal GameCamera(Type camera, ManualLogSource log)
         {
             Type = camera;
-            _log = log;
             _localPlayer = GameTypes.GameType("LocalPlayerController");
             _contextManager = GameTypes.GameType("ControlContextManager");
             if (_localPlayer?.IsSubclassOf(typeof(Component)) != true)
@@ -80,8 +89,16 @@ namespace LumaLens.Runtime
             _writeTraced = WriteFloat(TracedPitch);
 
             log.LogInfo($"Camera API: {camera.FullName}; local target proof: {CanIdentifyPlayer}; PlayerInput field: {_playerInput != null}.");
-            log.LogInfo($"Native contexts: {_context?.Declared ?? "CurrentMode unavailable"}.");
+            log.LogInfo($"Native contexts: {_context?.Declared ?? "CurrentMode unavailable"}; " +
+                $"context source: {(_context?.IsStatic == true ? "static" : "local ControlContextManager")}.");
             log.LogInfo($"Native camera modes: {_mode?.Declared ?? "Mode unavailable"}.");
+            if (!CanIdentifyPlayer)
+                log.LogWarning($"Required camera members found: LocalPlayerController={_localPlayer != null}, " +
+                    $"tracking target={_trackingTarget != null}, CurrentMode={_context != null}, Mode={_mode != null}.");
+            if (Distance == null || !CanExpandPitch)
+                log.LogWarning($"Camera fields found: distance={Distance != null}, base angle={_baseAngle != null}, " +
+                    $"pitch limits={MinPitch != null && MaxPitch != null}, " +
+                    $"writable manual/traced pitch={_writePitch != null && _writeTraced != null}.");
         }
 
         internal Type Type { get; }
@@ -97,20 +114,21 @@ namespace LumaLens.Runtime
 
         internal object? PairedInput => Alive(_player) ? _playerInput?.Invoke(_player) : null;
         internal Component? Player => Alive(_player) ? _player : null;
+        internal string? TrackingTargetType => _lastTarget?.GetType().FullName;
 
-        internal bool TryGetLocalTarget(object instance, bool verbose, out Transform? target)
+        internal CameraTargetStatus FindLocalTarget(object instance, out Transform? target)
         {
             target = null;
-            if (!CanIdentifyPlayer || !(instance is Behaviour camera) || !camera.isActiveAndEnabled)
-                return false;
+            if (!(instance is Behaviour camera) || !camera.isActiveAndEnabled)
+                return CameraTargetStatus.InactiveController;
 
             var renderCamera = _unityCamera?.Invoke(instance);
             if (_unityCamera != null && (renderCamera == null || !renderCamera.isActiveAndEnabled))
-                return false;
+                return CameraTargetStatus.InactiveRenderer;
 
             var rawTarget = _trackingTarget!(instance);
             if (!Alive(rawTarget))
-                return false;
+                return CameraTargetStatus.NoTrackingTarget;
 
             if (!ReferenceEquals(_lastTarget, rawTarget) || !Alive(_targetTransform))
             {
@@ -119,22 +137,21 @@ namespace LumaLens.Runtime
                 _player = null;
                 _contextOwner = null;
                 _retryTargetAt = 0f;
+                _retryContextAt = 0f;
             }
 
             if (!Alive(_targetTransform))
-            {
-                LogUnowned(rawTarget!, verbose);
-                return false;
-            }
+                return CameraTargetStatus.NoTargetTransform;
 
             target = _targetTransform;
             if (Alive(_player) && _player is Behaviour owned && owned.isActiveAndEnabled &&
                 (target == owned.transform || target!.IsChildOf(owned.transform) || owned.transform.IsChildOf(target)))
-                return true;
+                return CameraTargetStatus.Owned;
 
             if (Time.realtimeSinceStartup >= _retryTargetAt)
             {
                 _retryTargetAt = Time.realtimeSinceStartup + 1f;
+                var previous = _player;
                 _player = target!.GetComponentInParent(_localPlayer!);
                 if (!Alive(_player))
                 {
@@ -142,26 +159,17 @@ namespace LumaLens.Runtime
                     if (children.Length == 1 && children[0].transform.parent == target)
                         _player = children[0];
                 }
-                if (Alive(_player))
-                    _contextOwner = _player!.GetComponent(_contextManager!)
-                        ?? _player.GetComponentInParent(_contextManager!);
+                if (!ReferenceEquals(previous, _player))
+                {
+                    _contextOwner = null;
+                    _retryContextAt = 0f;
+                }
+
+                if (_player is Behaviour resolved && resolved.isActiveAndEnabled)
+                    return CameraTargetStatus.Owned;
             }
-            else
-                return false;
 
-            var local = _player is Behaviour resolved && resolved.isActiveAndEnabled;
-            if (!local)
-                LogUnowned(rawTarget!, verbose);
-            return local;
-        }
-
-        private void LogUnowned(object target, bool verbose)
-        {
-            if (!verbose || _loggedUnownedTarget)
-                return;
-
-            _loggedUnownedTarget = true;
-            _log.LogInfo($"Camera target type '{target.GetType().FullName}' could not be tied to an active LocalPlayerController.");
+            return CameraTargetStatus.NoLocalOwner;
         }
 
         internal void InvalidateTarget()
@@ -171,14 +179,26 @@ namespace LumaLens.Runtime
             _player = null;
             _contextOwner = null;
             _retryTargetAt = 0f;
+            _retryContextAt = 0f;
         }
 
         internal string ReadMode(object camera) => _mode?.Read(camera) ?? "";
 
         internal string ReadContext()
         {
-            if (_context == null || (!_context.IsStatic && !Alive(_contextOwner)))
+            if (_context == null)
                 return "";
+            if (!_context.IsStatic && !Alive(_contextOwner))
+            {
+                // The player can become the tracking target before its context component is created.
+                if (Player is Component player && Time.realtimeSinceStartup >= _retryContextAt)
+                {
+                    _retryContextAt = Time.realtimeSinceStartup + 1f;
+                    _contextOwner = player.GetComponent(_contextManager!) ?? player.GetComponentInParent(_contextManager!);
+                }
+                if (!Alive(_contextOwner))
+                    return "";
+            }
             return _consoleActive?.Invoke(_contextOwner) == true ? "Console" : _context.Read(_contextOwner);
         }
 

@@ -24,15 +24,15 @@ namespace LumaLens.Core
         private static readonly HashSet<string> Overlay = Names(
             "Inventory, Menu, Pause, Paused, PauseMenu, Console, TextEntry, Chat, Quest, QuestLog, " +
             "Minimap, Map, Journal, Gestures, Gesture, Ui, Dialog, Dialogue, Settings, Options, Shop, Crafting, " +
-            "Throwing, Spraying");
+            "Throw, Throwing, Spray, Spraying");
         private static readonly HashSet<string> Scripted = Names(
             "Cutscene, Cutscenes, Cinematic, Loading, LoadingScreen, Credits, Title, MainMenu, Transition, " +
-            "Spectator, Spectating, Minigame, MiniGame, Disabled, Inactive, Scripted, TutorialCutscene");
+            "Spectator, Spectating, Minigame, PirateMinigame, UGCView, Disabled, Inactive, Scripted, TutorialCutscene");
         private static readonly HashSet<string> Tracking = Names(
             "Default, Normal, Standard, Tracking, Track, Follow, Following, Player, FollowPlayer, TrackingPlayer, " +
             "Target, FollowTarget, TrackingTarget, TopDown, TopDownTracking, ThirdPerson, Orbit, FreeLook, " +
             "Gameplay, Game, None, DefaultMode, NormalMode, ThirdPersonOrbit, PlayerTracking, TrackTarget, " +
-            "TrackPlayer, PlayerFollow, DefaultTracking, FollowMode, TrackingMode");
+            "TrackPlayer, PlayerFollow, DefaultTracking, FollowMode, TrackingMode, Fixed, Accelerated");
 
         // Config values are normalized once. Enum flags are combined in order of most restrictive.
         internal static HashSet<string> Names(string csv)
@@ -59,18 +59,31 @@ namespace LumaLens.Core
             return Ordinary.Contains(mode) || extra.Contains(mode) ? ContextKind.Gameplay : ContextKind.Unknown;
         }
 
+        internal static ContextKind Classify(string name, HashSet<string> extra)
+        {
+            if (name.IndexOf(',') < 0)
+                return Single(name, extra);
+
+            var result = ContextKind.Gameplay;
+            foreach (var part in name.Split(','))
+                result = Combine(result, Single(part.Trim(), extra));
+            return result;
+        }
+
         internal static ContextKind Combine(ContextKind first, ContextKind second)
         {
             if (first == ContextKind.Scripted || second == ContextKind.Scripted)
                 return ContextKind.Scripted;
-            if (first == ContextKind.Overlay || second == ContextKind.Overlay)
-                return ContextKind.Overlay;
             if (first == ContextKind.Unknown || second == ContextKind.Unknown)
                 return ContextKind.Unknown;
+            if (first == ContextKind.Overlay || second == ContextKind.Overlay)
+                return ContextKind.Overlay;
             return first == ContextKind.OptionalActivity || second == ContextKind.OptionalActivity
                 ? ContextKind.OptionalActivity : ContextKind.Gameplay;
         }
 
+        // Both movement modes reported by TopDownTrackingCamera are eligible only after local
+        // target ownership and the native control context have also been checked.
         internal static bool TrackingMode(string mode, HashSet<string> extra) =>
             !Scripted.Contains(mode) && !Overlay.Contains(mode) && (Tracking.Contains(mode) || extra.Contains(mode));
 

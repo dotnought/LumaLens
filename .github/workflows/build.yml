@@ -28,6 +28,14 @@ jobs:
         run: dotnet build LumaLens.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true
       - name: Run tests
         run: dotnet test LumaLens.sln -c Release --no-build --no-restore
+      - name: Install Mono for runtime verification
+        run: |
+          if ! command -v mono >/dev/null || [[ ! -f /usr/lib/mono/4.5/Facades/netstandard.dll ]]; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends mono-devel
+          fi
+      - name: Verify plugin assembly references and official BepInEx Harmony on Mono
+        run: bash scripts/check-runtime.sh
       - name: Package and verify
         shell: bash
         run: |

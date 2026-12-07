@@ -30,6 +30,7 @@ namespace LumaLens.Runtime
 
         internal void Install(bool inputAvailable)
         {
+            _log.LogInfo($"Harmony runtime: {typeof(Harmony).Assembly.GetName().FullName}.");
             if (!_camera.CanIdentifyPlayer)
             {
                 _log.LogWarning("Camera target, local ownership, context, or tracking mode could not be identified. Zoom and pitch are inactive.");
@@ -48,6 +49,8 @@ namespace LumaLens.Runtime
             bool zoom = inputAvailable && candidates[0] != null;
             bool pitch = _camera.CanExpandPitch && candidates[0] != null &&
                 candidates[2]?.Min == true && candidates[2]?.Max == true;
+            if (candidates[2] is Rewrite control && (!control.Min || !control.Max))
+                _log.LogWarning($"DoControl pitch reads validated: m_minPitch={control.Min}, m_maxPitch={control.Max}.");
 
             _instance = this;
             foreach (var candidate in candidates)
@@ -108,7 +111,11 @@ namespace LumaLens.Runtime
             // Trace methods have varied return types. Their argument list and exact field reads are the contract.
             var method = MemberAccess.Method(_camera.Type, name, anchor == Anchor.None ? null : typeof(void), parameters);
             if (method == null)
+            {
+                if (name == "Update" || name == "DoControl")
+                    _log.LogWarning($"Could not find the expected {name}({string.Join(", ", Array.ConvertAll(parameters, type => type.Name))}) camera method.");
                 return null;
+            }
 
             try
             {

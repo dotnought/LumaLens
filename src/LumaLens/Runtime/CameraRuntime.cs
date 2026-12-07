@@ -37,6 +37,13 @@ namespace LumaLens.Runtime
         private bool _loggedUnknown;
         private bool _lastEnabled;
         private bool _seenEligible;
+        private CameraTargetStatus _targetStatus;
+        private string _observedContext = "";
+        private string _observedMode = "";
+        private float _eligibilityReportAt;
+        private bool _reportedWaiting;
+        private float _zoomInputReportAt;
+        private bool _reportedZoomInput;
 
         internal CameraRuntime(GameCamera game, PluginSettings settings, ManualLogSource log, ZoomMotion zoom,
             PairedButtons? input, UiGuard? ui, int mainThread)
@@ -49,6 +56,8 @@ namespace LumaLens.Runtime
             _ui = ui;
             _mainThread = mainThread;
             _lastEnabled = settings.Enabled.Value;
+            _eligibilityReportAt = Time.realtimeSinceStartup + 10f;
+            _zoomInputReportAt = Time.realtimeSinceStartup + 3f;
         }
 
         internal bool ZoomPatched { get; set; }
@@ -70,8 +79,10 @@ namespace LumaLens.Runtime
                     Time.frameCount - _lastCameraFrame <= 1)
                     return false;
 
-                var local = _game.TryGetLocalTarget(camera, _settings.Verbose.Value, out var target);
-                if (!local)
+                var status = _game.FindLocalTarget(camera, out var target);
+                if (advance)
+                    _targetStatus = status;
+                if (status != CameraTargetStatus.Owned)
                 {
                     if (ReferenceEquals(_activeCamera, camera))
                         Suspend(true);
@@ -80,9 +91,11 @@ namespace LumaLens.Runtime
 
                 var nativeContext = _game.ReadContext();
                 var nativeMode = _game.ReadMode(camera);
-                var context = Classify(nativeContext);
+                _observedContext = nativeContext;
+                _observedMode = nativeMode;
+                var context = ContextRules.Classify(nativeContext, _settings.GameplayContexts);
                 var tracking = ContextRules.TrackingMode(nativeMode, _settings.CameraModes);
-                var projection = ContextRules.ProjectionAllowed(context, tracking, local);
+                var projection = ContextRules.ProjectionAllowed(context, tracking, ownsTarget: true);
                 LogMode(nativeContext, nativeMode, projection, context);
                 if (!projection)
                 {
@@ -178,8 +191,34 @@ namespace LumaLens.Runtime
             _lastEnabled = enabled;
             if (!enabled)
                 Suspend(false);
-            else if (_seenEligible)
-                _zoom.ResumeFromVanilla(_settings.Zoom);
+            else
+            {
+                _reportedWaiting = false;
+                _eligibilityReportAt = Time.realtimeSinceStartup + 10f;
+                if (_seenEligible)
+                    _zoom.ResumeFromVanilla(_settings.Zoom);
+            }
+        }
+
+        internal void ReportWaitingForCamera()
+        {
+            if (_reportedWaiting || GameCamera.Alive(_activeCamera) || _failed || !_lastEnabled || (!ZoomPatched && !PitchPatched) ||
+                Time.realtimeSinceStartup < _eligibilityReportAt)
+                return;
+
+            _reportedWaiting = true;
+            var reason = _targetStatus switch
+            {
+                CameraTargetStatus.NoUpdate => "no native camera Update callback received",
+                CameraTargetStatus.InactiveController => "native tracking camera component is inactive",
+                CameraTargetStatus.InactiveRenderer => "native renderer is missing or inactive",
+                CameraTargetStatus.NoTrackingTarget => "native camera has no tracking target",
+                CameraTargetStatus.NoTargetTransform => $"tracking target '{_game.TrackingTargetType}' has no resolved Unity transform",
+                CameraTargetStatus.NoLocalOwner => $"tracking target '{_game.TrackingTargetType}' has no active LocalPlayerController in its hierarchy",
+                _ when _observedContext.Length == 0 => "local control context is unavailable; waiting for ControlContextManager",
+                _ => $"control context '{_observedContext}' or camera mode '{_observedMode}' excludes the current view"
+            };
+            _log.LogInfo($"Waiting for a local gameplay camera in '{UnityEngine.SceneManagement.SceneManager.GetActiveScene().name}': {reason}.");
         }
 
         internal void SceneChanged()
@@ -187,6 +226,9 @@ namespace LumaLens.Runtime
             Suspend(false);
             _game.InvalidateTarget();
             _lastInputFrame = -1;
+            _targetStatus = CameraTargetStatus.NoUpdate;
+            _reportedWaiting = false;
+            _eligibilityReportAt = Time.realtimeSinceStartup + 10f;
         }
 
         internal void Stop() => Suspend(false);
@@ -212,6 +254,19 @@ namespace LumaLens.Runtime
                     return;
                 }
 
+                if (!_input.HasZoomBindings && !_reportedZoomInput && Time.realtimeSinceStartup >= _zoomInputReportAt)
+                {
+                    _reportedZoomInput = true;
+                    _log.LogInfo(_input.HasActivePlayerInput
+                        ? "The camera is active, but no zoom binding resolved on the paired gamepad or eligible keyboard."
+                        : "The camera is active, but the local player has no active PlayerInput for zoom.");
+                }
+                else if (_input.HasZoomBindings)
+                {
+                    _reportedZoomInput = false;
+                    _zoomInputReportAt = Time.realtimeSinceStartup + 3f;
+                }
+
                 _zoom.Step(_settings.Zoom, _input.Read(), Time.unscaledDeltaTime);
             }
             catch (Exception exception)
@@ -223,19 +278,14 @@ namespace LumaLens.Runtime
             }
         }
 
-        private ContextKind Classify(string name)
-        {
-            if (name.IndexOf(',') < 0)
-                return ContextRules.Single(name, _settings.GameplayContexts);
-
-            var result = ContextKind.Gameplay;
-            foreach (var part in name.Split(','))
-                result = ContextRules.Combine(result, ContextRules.Single(part.Trim(), _settings.GameplayContexts));
-            return result;
-        }
-
         private void Suspend(bool resume)
         {
+            if (GameCamera.Alive(_activeCamera))
+            {
+                _reportedWaiting = false;
+                _eligibilityReportAt = Time.realtimeSinceStartup + 10f;
+            }
+
             RestoreNativePitch(resume);
             _activeCamera = null;
             _activeTarget = null;
@@ -295,7 +345,7 @@ namespace LumaLens.Runtime
                 _log.LogInfo($"Local gameplay camera attached (context '{context}', mode '{mode}').");
             }
 
-            if (!project && !_loggedUnknown && (kind == ContextKind.Unknown ||
+            if (!project && !_loggedUnknown && ((kind == ContextKind.Unknown && context.Length > 0) ||
                 (kind == ContextKind.Gameplay && !ContextRules.TrackingMode(mode, _settings.CameraModes))))
             {
                 _loggedUnknown = true;

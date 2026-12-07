@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.1
+
+- Targeted .NET Framework 4.7.2 so Reflection.Emit resolves from Mono's core library, and aligned the HarmonyX reference with BepInEx 5.4.23.6.
+- Recognized both native camera modes and the control contexts reported by Luma Island 1.2.1.27737. Cutscenes, loading, minigames, and the UGC viewer keep native framing.
+- Added camera eligibility diagnostics and a release check that resolves the plugin's references and runs the official BepInEx Harmony on Mono.
+
 ## 1.0.0
 
 - Added smooth tap and hold zoom for paired gamepads and keyboards, with editable bindings and saved distance.

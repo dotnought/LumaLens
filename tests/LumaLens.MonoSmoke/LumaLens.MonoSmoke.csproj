@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
+    <PackageReference Include="UnityEngine.Modules" Version="[2022.3.62]" GeneratePathProperty="true"
+                      ExcludeAssets="all" PrivateAssets="all" />
+    <Reference Include="0Harmony" HintPath="$(BepInExCore)/0Harmony.dll" Private="false" />
+    <Reference Include="Mono.Cecil" HintPath="$(BepInExCore)/Mono.Cecil.dll" Private="false" />
+  </ItemGroup>
+  <Target Name="RequireBepInExCore" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(BepInExCore)/0Harmony.dll') Or !Exists('$(BepInExCore)/Mono.Cecil.dll')"
+           Text="Run scripts/check-runtime.sh so the smoke test can use the official BepInEx runtime." />
+  </Target>
+  <Target Name="StageUnityReferences" AfterTargets="Build">
+    <ItemGroup>
+      <UnityReference Include="$(PkgUnityEngine_Modules)/lib/net45/UnityEngine.dll" />
+      <UnityReference Include="$(PkgUnityEngine_Modules)/lib/net45/UnityEngine.CoreModule.dll" />
+      <UnityReference Include="$(PkgUnityEngine_Modules)/lib/net45/UnityEngine.SharedInternalsModule.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(UnityReference)" DestinationFolder="$(OutDir)unity-references" SkipUnchangedFiles="true" />
+  </Target>
+</Project>
