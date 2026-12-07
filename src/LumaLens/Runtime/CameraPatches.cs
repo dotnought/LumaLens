@@ -16,6 +16,7 @@ namespace LumaLens.Runtime
         private readonly GameCamera _camera;
         private readonly CameraRuntime _runtime;
         private readonly ManualLogSource _log;
+        private TrackingOriginPatches? _framing;
         private readonly Dictionary<MethodBase, Rewrite> _plans = new Dictionary<MethodBase, Rewrite>();
         private static readonly MethodInfo NativeMax = typeof(Mathf).GetMethod(nameof(Mathf.Max),
             new[] { typeof(float), typeof(float) })!;
@@ -94,13 +95,33 @@ namespace LumaLens.Runtime
 
             _runtime.ZoomPatched = updateHook && distanceHooks.Count > 0;
             _runtime.PitchPatched = updateHook && candidates[2]?.Installed == true && pitch;
+            _runtime.TerrainPatched = _runtime.PitchPatched && candidates[0]?.Terrain == true;
             _log.LogInfo($"Zoom: {(_runtime.ZoomPatched ? string.Join(", ", distanceHooks) : "inactive; native distance read or paired input unavailable")}. " +
                 $"Pitch: {(_runtime.PitchPatched ? "native DoControl bounds extended" : "inactive; validated native bounds unavailable")}. " +
-                $"Terrain pitch strength: {(_runtime.PitchPatched && candidates[0]?.Terrain == true ? "available" : "native correction only")}.");
+                $"Terrain pitch strength: {(_runtime.TerrainPatched ? "available" : "native correction only")}.");
+
+            if (!updateHook || !_camera.CanReadEffectivePitch)
+            {
+                _log.LogWarning("Adaptive framing is inactive because the native update or effective pitch is unavailable.");
+                return;
+            }
+
+            try
+            {
+                _framing = new TrackingOriginPatches(_camera.Type, _runtime, _log);
+                _runtime.FramingPatched = _framing.Install(candidates[0]?.Method,
+                    candidates[1]?.Installed == true ? candidates[1]?.Method : null);
+            }
+            catch (Exception error)
+            {
+                _framing?.Dispose();
+                _log.LogWarning($"Adaptive framing could not inspect the native camera position: {error.Message}");
+            }
         }
 
         public void Dispose()
         {
+            _framing?.Dispose();
             _harmony.UnpatchSelf();
             if (ReferenceEquals(_instance, this))
                 _instance = null;

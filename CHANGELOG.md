@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Added live Framing settings that raise the local player's native tracking origin at shallow angles. The elevation tapers away as the camera returns to top-down framing.
+- Used terrain-corrected camera pitch and the local character's collider when available. The elevated origin feeds the game's existing camera smoothing and trace calculations.
+
 ## 1.0.1
 
 - Targeted .NET Framework 4.7.2 so Reflection.Emit resolves from Mono's core library, and aligned the HarmonyX reference with BepInEx 5.4.23.6.

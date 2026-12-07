@@ -44,6 +44,11 @@ namespace LumaLens.Runtime
         private bool _reportedWaiting;
         private float _zoomInputReportAt;
         private bool _reportedZoomInput;
+        private float _pivotElevation;
+        private float? _torsoRise;
+        private bool _measuredTorso;
+        private bool _reportedFramingApplied;
+        private float _firstFramingSample = -1f;
 
         internal CameraRuntime(GameCamera game, PluginSettings settings, ManualLogSource log, ZoomMotion zoom,
             PairedButtons? input, UiGuard? ui, int mainThread)
@@ -62,6 +67,9 @@ namespace LumaLens.Runtime
 
         internal bool ZoomPatched { get; set; }
         internal bool PitchPatched { get; set; }
+        internal bool TerrainPatched { get; set; }
+        internal bool FramingPatched { get; set; }
+        private bool HasCameraPatch => ZoomPatched || PitchPatched || FramingPatched;
 
         internal bool Enter(object camera, bool advance)
         {
@@ -71,7 +79,7 @@ namespace LumaLens.Runtime
             try
             {
                 SetEnabledState();
-                if (!_lastEnabled || (!ZoomPatched && !PitchPatched))
+                if (!_lastEnabled || !HasCameraPatch)
                     return false;
 
                 // The first active local renderer owns the camera until it yields tracking or stops updating.
@@ -127,6 +135,8 @@ namespace LumaLens.Runtime
                 {
                     _lastInputFrame = Time.frameCount;
                     StepZoom(context);
+                    if (FramingPatched)
+                        StepFraming(camera, pitch);
                 }
 
                 _scope = camera;
@@ -182,6 +192,77 @@ namespace LumaLens.Runtime
                 ? _settings.Pitch.WithTerrain(manual, traced)
                 : Mathf.Max(manual, traced);
 
+        internal Vector3 TrackingPosition(Transform source, Vector3 position, object camera)
+        {
+            // Leave reads of the camera or any other world transform untouched in the same native method.
+            if (!CanRaiseTrackingPosition ||
+                !ReferenceEquals(_scope, camera) || source != _activeTarget || !CameraMath.Finite(position.y))
+                return position;
+
+            position.y += _pivotElevation;
+            if (!_reportedFramingApplied)
+            {
+                _reportedFramingApplied = true;
+                _log.LogInfo("Adaptive framing reached the local player's native tracking position.");
+            }
+
+            return position;
+        }
+
+        internal bool EnterFramingTrace(object camera)
+        {
+            if (!CanRaiseTrackingPosition || !Enter(camera, false))
+                return false;
+
+            // Standalone traces use more narrowly scoped framing than existing Update/FixedUpdate scopes.
+            _scopeZoom = false;
+            _scopePitch = false;
+            return true;
+        }
+
+        private bool CanRaiseTrackingPosition =>
+            _pivotElevation > 0f && _settings.Framing.Enabled && _settings.Framing.MaximumHeight > 0f;
+
+        private void StepFraming(object camera, bool pitch)
+        {
+            var framing = _settings.Framing;
+            if (!framing.Enabled || framing.MaximumHeight == 0f)
+            {
+                _pivotElevation = 0f;
+                return;
+            }
+
+            var effective = FramingSettings.EffectiveAngle(_game.BaseAngle(camera), _game.Pitch(camera), _game.Traced(camera),
+                pitch && TerrainPatched ? _settings.Pitch.Correction : 1f);
+            if (!_measuredTorso && framing.Elevation(effective, null) > 0f && _activePlayer != null && _activeTarget != null)
+            {
+                _measuredTorso = true;
+                try
+                {
+                    _torsoRise = CharacterFraming.MeasureTorsoRise(_activePlayer, _activeTarget);
+                }
+                catch (Exception error)
+                {
+                    _log.LogWarning($"Could not estimate the character's torso height: {error.Message}");
+                }
+            }
+
+            // Update and FixedUpdate share the same elevation until the next render update.
+            _pivotElevation = FramingSettings.SmoothElevation(_pivotElevation,
+                framing.Elevation(effective, _torsoRise), Time.deltaTime);
+
+            if (_pivotElevation <= 0f || _reportedFramingApplied || !_settings.Verbose.Value)
+                return;
+
+            if (_firstFramingSample < 0f)
+                _firstFramingSample = Time.realtimeSinceStartup;
+            else if (Time.realtimeSinceStartup - _firstFramingSample > 3f)
+            {
+                _log.LogInfo("Adaptive framing has a shallow viewing angle but has not reached a native read of the local tracking position yet.");
+                _firstFramingSample = float.PositiveInfinity;
+            }
+        }
+
         internal void SetEnabledState()
         {
             var enabled = _settings.Enabled.Value;
@@ -202,7 +283,7 @@ namespace LumaLens.Runtime
 
         internal void ReportWaitingForCamera()
         {
-            if (_reportedWaiting || GameCamera.Alive(_activeCamera) || _failed || !_lastEnabled || (!ZoomPatched && !PitchPatched) ||
+            if (_reportedWaiting || GameCamera.Alive(_activeCamera) || _failed || !_lastEnabled || !HasCameraPatch ||
                 Time.realtimeSinceStartup < _eligibilityReportAt)
                 return;
 
@@ -290,6 +371,9 @@ namespace LumaLens.Runtime
             _activeCamera = null;
             _activeTarget = null;
             _activePlayer = null;
+            _pivotElevation = 0f;
+            _torsoRise = null;
+            _measuredTorso = false;
             _input?.Forget();
             _zoom.CancelInput();
             if (!resume)

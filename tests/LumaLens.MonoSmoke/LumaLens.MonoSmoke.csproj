@@ -10,6 +10,7 @@
                       ExcludeAssets="all" PrivateAssets="all" />
     <Reference Include="0Harmony" HintPath="$(BepInExCore)/0Harmony.dll" Private="false" />
     <Reference Include="Mono.Cecil" HintPath="$(BepInExCore)/Mono.Cecil.dll" Private="false" />
+    <Compile Include="../../src/LumaLens/Runtime/PositionReadPatch.cs" Link="PositionReadPatch.cs" />
   </ItemGroup>
   <Target Name="RequireBepInExCore" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="!Exists('$(BepInExCore)/0Harmony.dll') Or !Exists('$(BepInExCore)/Mono.Cecil.dll')"

@@ -109,6 +109,7 @@ namespace LumaLens.Runtime
         internal FieldInfo? TracedPitch { get; }
         internal bool CanReadPlayerInput => _playerInput != null;
         internal bool CanIdentifyPlayer => _localPlayer != null && _trackingTarget != null && _context != null && _mode != null;
+        internal bool CanReadEffectivePitch => _baseAngle != null && _readPitch != null && _readTraced != null;
         internal bool CanExpandPitch => _baseAngle != null && MinPitch != null && MaxPitch != null &&
             _readPitch != null && _writePitch != null && _readTraced != null && _writeTraced != null;
 

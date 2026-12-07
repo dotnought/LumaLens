@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using HarmonyLib;
+using LumaLens.Runtime;
 using Mono.Cecil;
 
 namespace LumaLens.MonoSmoke
@@ -31,6 +32,7 @@ namespace LumaLens.MonoSmoke
             {
                 CheckAssembly(args[0], Path.GetFullPath(args[1]));
                 CheckHarmony();
+                CheckTrackingOrigin();
                 return 0;
             }
             catch (Exception error)
@@ -115,6 +117,51 @@ namespace LumaLens.MonoSmoke
         private static HarmonyMethod Hook(string name) =>
             new HarmonyMethod(typeof(Program).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));
 
+        private static void CheckTrackingOrigin()
+        {
+            var camera = new FramingFixture();
+            var step = typeof(FramingFixture).GetMethod(nameof(FramingFixture.Step), BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var harmony = new Harmony("io.github.dotnought.lumalens.framing-smoke");
+            var getter = typeof(FixtureTarget).GetProperty(nameof(FixtureTarget.Position))!.GetGetMethod()!;
+            Require(PositionReadPatch.HasRead(PatchProcessor.GetOriginalInstructions(step), getter),
+                "The fixture must read both targets through the native-like getter.");
+
+            try
+            {
+                harmony.Patch(step, transpiler: Hook(nameof(FramingTranspiler)));
+                camera.Height = 1f;
+                camera.Step();
+                Require(camera.Focus == 2.5f && camera.CollisionOrigin == 2.5f,
+                    "The adjusted origin must reach native smoothing before the collision trace.");
+                Require(camera.OtherOrigin == 8f && camera.Player.Position == 2f,
+                    "The other position read and the original player's position must remain native.");
+                camera.Step();
+                Require(camera.Focus == 2.75f && camera.CollisionOrigin == 2.75f,
+                    "Repeated reads must converge on the single elevated origin.");
+                camera.Height = 0f;
+                camera.Step();
+                Require(camera.Focus == 2.375f && camera.CollisionOrigin == 2.375f,
+                    "Zero elevation must give the native smoother the original target again.");
+            }
+            finally
+            {
+                harmony.UnpatchSelf();
+            }
+
+            camera.Height = 1f;
+            camera.Step();
+            Require(camera.Focus == 2.1875f, "Removing the framing patch must restore native position reads.");
+            Console.WriteLine("Mono exercised the production position-read rewrite with shared focus and collision inputs.");
+        }
+
+        private static IEnumerable<CodeInstruction> FramingTranspiler(IEnumerable<CodeInstruction> instructions) =>
+            PositionReadPatch.Rewrite(instructions,
+                typeof(FixtureTarget).GetProperty(nameof(FixtureTarget.Position))!.GetGetMethod()!,
+                typeof(Program).GetMethod(nameof(AdjustFixturePosition), BindingFlags.Static | BindingFlags.NonPublic)!);
+
+        private static float AdjustFixturePosition(FixtureTarget target, float position, FramingFixture camera) =>
+            ReferenceEquals(target, camera.Player) ? position + camera.Height : position;
+
         private static void Prefix(out bool __state) => __state = true;
 
         private static Exception? Finalizer(Exception? __exception, bool __state)
@@ -160,6 +207,37 @@ namespace LumaLens.MonoSmoke
 
             [MethodImpl(MethodImplOptions.NoInlining)]
             internal float Read() => _distance;
+        }
+
+        private sealed class FixtureTarget
+        {
+            private readonly float _position;
+
+            internal FixtureTarget(float position) => _position = position;
+
+            public float Position
+            {
+                [MethodImpl(MethodImplOptions.NoInlining)]
+                get => _position;
+            }
+        }
+
+        private sealed class FramingFixture
+        {
+            private readonly FixtureTarget _other = new FixtureTarget(8f);
+            internal FixtureTarget Player { get; } = new FixtureTarget(2f);
+            internal float Height { get; set; }
+            internal float Focus { get; private set; } = 2f;
+            internal float CollisionOrigin { get; private set; }
+            internal float OtherOrigin { get; private set; }
+
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal void Step()
+            {
+                Focus = (Focus + Player.Position) * 0.5f;
+                CollisionOrigin = Focus;
+                OtherOrigin = _other.Position;
+            }
         }
     }
 }

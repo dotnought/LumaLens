@@ -27,6 +27,10 @@ namespace LumaLens
         private readonly ConfigEntry<float> _lowest;
         private readonly ConfigEntry<float> _highest;
         private readonly ConfigEntry<float> _terrain;
+        private readonly ConfigEntry<bool> _adaptivePivot;
+        private readonly ConfigEntry<float> _maximumPivotHeight;
+        private readonly ConfigEntry<float> _fullElevationAngle;
+        private readonly ConfigEntry<float> _nativePivotAngle;
         private readonly ConfigEntry<string> _zoomIn;
         private readonly ConfigEntry<string> _zoomOut;
         private readonly ConfigEntry<string> _resetPaths;
@@ -59,6 +63,15 @@ namespace LumaLens
             RestorePitch = file.Bind("Camera", "RestoreAfterScriptedCamera", true,
                 "Restore the selected manual angle when the same local player and camera return from a scripted view.");
 
+            _adaptivePivot = file.Bind("Framing", "AdaptivePivotElevation", true,
+                "Raise the tracking pivot toward the local character's torso at shallow viewing angles.");
+            _maximumPivotHeight = Number("Framing", "MaximumPivotHeight", FramingSettings.DefaultHeight, 0f,
+                FramingSettings.HeightLimit, "Maximum elevation in world units. The character's collider can lower this cap. Zero restores native framing.");
+            _fullElevationAngle = Number("Framing", "FullElevationAngle", FramingSettings.DefaultFullAngle, 0f, 90f,
+                "Viewing angle in degrees below horizontal at and below which the full elevation is used.");
+            _nativePivotAngle = Number("Framing", "NativePivotAngle", FramingSettings.DefaultNativeAngle, 0f, 90f,
+                "Viewing angle in degrees below horizontal at and above which the native pivot is used. Set above FullElevationAngle.");
+
             _zoomIn = file.Bind("Input", "ZoomIn", "<Keyboard>/equals, <Keyboard>/numpadPlus, <Gamepad>/rightStickPress",
                 "Comma-separated Unity Input System button paths for zoom in.");
             _zoomOut = file.Bind("Input", "ZoomOut", "<Keyboard>/minus, <Keyboard>/numpadMinus, <Gamepad>/leftStickPress",
@@ -82,6 +95,7 @@ namespace LumaLens
 
         internal ZoomSettings Zoom { get; private set; }
         internal PitchSettings Pitch { get; private set; }
+        internal FramingSettings Framing { get; private set; }
         internal string[] ZoomIn { get; private set; } = Array.Empty<string>();
         internal string[] ZoomOut { get; private set; } = Array.Empty<string>();
         internal string[] ResetPaths { get; private set; } = Array.Empty<string>();
@@ -111,6 +125,8 @@ namespace LumaLens
             Zoom = new ZoomSettings(_minimum.Value, _maximum.Value, _preferred.Value, _speed.Value,
                 _tap.Value, _delay.Value, _smoothing.Value);
             Pitch = new PitchSettings(_lowest.Value, _highest.Value, _terrain.Value);
+            Framing = new FramingSettings(_adaptivePivot.Value, _maximumPivotHeight.Value,
+                _fullElevationAngle.Value, _nativePivotAngle.Value);
         }
 
         private void RefreshBindings()
