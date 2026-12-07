@@ -1,9 +1,9 @@
-Luma Lens v1.0.2
+Luma Lens v1.0.3
 See Luma Island your way.
 
 UPGRADE AN EXISTING INSTALLATION
 Close the game. Replace BepInEx/plugins/LumaLens/LumaLens.dll with the DLL at the
-same path inside the v1.0.2 ZIP. Launch the game and load a save.
+same path inside the v1.0.3 ZIP. Launch the game and load a save.
 Your existing BepInEx installation and Luma Lens settings carry over.
 
 INSTALL ON WINDOWS (STEAM)
@@ -13,7 +13,7 @@ INSTALL ON WINDOWS (STEAM)
    Extract BepInEx_win_x64_5.4.23.6.zip into that folder, beside the game EXE.
    If BepInEx 5 is already installed and working, keep your existing setup.
 3. Launch the game once and exit to let BepInEx create its folders.
-4. Extract LumaLens-v1.0.2.zip into the same game folder. Merge the BepInEx
+4. Extract LumaLens-v1.0.3.zip into the same game folder. Merge the BepInEx
    folders. The DLL should be at BepInEx/plugins/LumaLens/LumaLens.dll.
 5. Launch the game and load a save. Tap or hold a zoom button to adjust.
 
@@ -38,7 +38,7 @@ Stop or remove other camera mods if they conflict. If there is no response, try
 both keyboard and controller after entering normal gameplay. Include the startup
 messages plus the logged camera mode and context when reporting a problem.
 The Release DLL was checked on Mono against the official BepInEx 5.4.23.6
-runtime. Adaptive framing still needs its first in-game check.
+runtime. The v1.0.3 framing correction still needs an in-game check.
 
 UNINSTALL
 Exit the game and delete BepInEx/plugins/LumaLens. To erase preferences too,

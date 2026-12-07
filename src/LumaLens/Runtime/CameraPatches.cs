@@ -100,9 +100,9 @@ namespace LumaLens.Runtime
                 $"Pitch: {(_runtime.PitchPatched ? "native DoControl bounds extended" : "inactive; validated native bounds unavailable")}. " +
                 $"Terrain pitch strength: {(_runtime.TerrainPatched ? "available" : "native correction only")}.");
 
-            if (!updateHook || !_camera.CanReadEffectivePitch)
+            if (!updateHook)
             {
-                _log.LogWarning("Adaptive framing is inactive because the native update or effective pitch is unavailable.");
+                _log.LogWarning("Adaptive framing is inactive because the native camera update hook is unavailable.");
                 return;
             }
 

@@ -29,6 +29,7 @@ namespace LumaLens.Runtime
         private object? _scope;
         private bool _scopeZoom;
         private bool _scopePitch;
+        private bool _scopeUpdate;
         private bool _failed;
         private bool _inputFailed;
         private string? _loggedContext;
@@ -48,7 +49,8 @@ namespace LumaLens.Runtime
         private float? _torsoRise;
         private bool _measuredTorso;
         private bool _reportedFramingApplied;
-        private float _firstFramingSample = -1f;
+        private float _appliedElevation;
+        private float _nextFramingReport;
 
         internal CameraRuntime(GameCamera game, PluginSettings settings, ManualLogSource log, ZoomMotion zoom,
             PairedButtons? input, UiGuard? ui, int mainThread)
@@ -135,13 +137,12 @@ namespace LumaLens.Runtime
                 {
                     _lastInputFrame = Time.frameCount;
                     StepZoom(context);
-                    if (FramingPatched)
-                        StepFraming(camera, pitch);
                 }
 
                 _scope = camera;
                 _scopePitch = pitch;
                 _scopeZoom = ZoomPatched && !_inputFailed;
+                _scopeUpdate = advance;
                 return true;
             }
             catch (Exception exception)
@@ -165,6 +166,15 @@ namespace LumaLens.Runtime
                     _lastTraced = _game.Traced(_scope);
                     _snapshot = true;
                 }
+
+                if (_scopeUpdate && FramingPatched)
+                {
+                    if (succeeded && _scope != null)
+                        StepFraming(_scope, _scopePitch);
+                    else
+                        _pivotElevation = 0f;
+                    _appliedElevation = 0f;
+                }
             }
             catch (Exception exception)
             {
@@ -175,6 +185,7 @@ namespace LumaLens.Runtime
                 _scope = null;
                 _scopeZoom = false;
                 _scopePitch = false;
+                _scopeUpdate = false;
             }
         }
 
@@ -199,7 +210,9 @@ namespace LumaLens.Runtime
                 !ReferenceEquals(_scope, camera) || source != _activeTarget || !CameraMath.Finite(position.y))
                 return position;
 
-            position.y += _pivotElevation;
+            var nativeY = position.y;
+            position.y = nativeY + Math.Min(_pivotElevation, _settings.Framing.MaximumHeight);
+            _appliedElevation = position.y - nativeY;
             if (!_reportedFramingApplied)
             {
                 _reportedFramingApplied = true;
@@ -226,41 +239,71 @@ namespace LumaLens.Runtime
         private void StepFraming(object camera, bool pitch)
         {
             var framing = _settings.Framing;
-            if (!framing.Enabled || framing.MaximumHeight == 0f)
+            var enabled = framing.Enabled && framing.MaximumHeight > 0f;
+            var report = _settings.Verbose.Value && Time.realtimeSinceStartup >= _nextFramingReport;
+            if (!enabled && !report)
             {
                 _pivotElevation = 0f;
                 return;
             }
 
-            var effective = FramingSettings.EffectiveAngle(_game.BaseAngle(camera), _game.Pitch(camera), _game.Traced(camera),
-                pitch && TerrainPatched ? _settings.Pitch.Correction : 1f);
-            if (!_measuredTorso && framing.Elevation(effective, null) > 0f && _activePlayer != null && _activeTarget != null)
+            try
             {
-                _measuredTorso = true;
-                try
+                // Observe the completed native pose after smoothing, collision, and terrain corrections.
+                // The following native scope uses one fixed elevation, so changing its pivot cannot feed
+                // back into the angle calculation midway through that update.
+                var renderer = _game.RenderingCamera(camera);
+                var forward = renderer != null ? renderer.transform.forward : default;
+                var renderedAngle = FramingSettings.ViewingAngle(forward.x, forward.y, forward.z);
+                if (!_measuredTorso && framing.Elevation(renderedAngle, null) > 0f &&
+                    _activePlayer != null && _activeTarget != null)
                 {
-                    _torsoRise = CharacterFraming.MeasureTorsoRise(_activePlayer, _activeTarget);
+                    _measuredTorso = true;
+                    try
+                    {
+                        _torsoRise = CharacterFraming.MeasureTorsoRise(_activePlayer, _activeTarget);
+                    }
+                    catch (Exception error)
+                    {
+                        _log.LogWarning($"Could not estimate the character's torso height: {error.Message}");
+                    }
                 }
-                catch (Exception error)
-                {
-                    _log.LogWarning($"Could not estimate the character's torso height: {error.Message}");
-                }
+
+                var requested = framing.Elevation(renderedAngle, _torsoRise);
+                _pivotElevation = FramingSettings.SmoothElevation(_pivotElevation, requested, Time.deltaTime);
+
+                if (report)
+                    ReportFraming(camera, pitch, renderer != null ? renderer.name : "unavailable",
+                        renderedAngle, framing.HeightCap(_torsoRise), requested);
+            }
+            catch (Exception error)
+            {
+                FramingPatched = false;
+                _pivotElevation = 0f;
+                _log.LogWarning($"Adaptive framing was disabled after a camera measurement error: {error.Message}");
+            }
+        }
+
+        private void ReportFraming(object camera, bool pitch, string rendererName, float renderedAngle, float heightCap, float requested)
+        {
+            _nextFramingReport = Time.realtimeSinceStartup + 1f;
+            var baseAngle = float.NaN;
+            var manual = float.NaN;
+            var traced = float.NaN;
+            if (_game.CanReadNativePitch)
+            {
+                baseAngle = _game.BaseAngle(camera);
+                manual = _game.Pitch(camera);
+                traced = _game.Traced(camera);
             }
 
-            // Update and FixedUpdate share the same elevation until the next render update.
-            _pivotElevation = FramingSettings.SmoothElevation(_pivotElevation,
-                framing.Elevation(effective, _torsoRise), Time.deltaTime);
-
-            if (_pivotElevation <= 0f || _reportedFramingApplied || !_settings.Verbose.Value)
-                return;
-
-            if (_firstFramingSample < 0f)
-                _firstFramingSample = Time.realtimeSinceStartup;
-            else if (Time.realtimeSinceStartup - _firstFramingSample > 3f)
-            {
-                _log.LogInfo("Adaptive framing has a shallow viewing angle but has not reached a native read of the local tracking position yet.");
-                _firstFramingSample = float.PositiveInfinity;
-            }
+            var correction = pitch && TerrainPatched ? _settings.Pitch.Correction : 1f;
+            var reconstructed = FramingSettings.ReconstructedPitch(baseAngle, manual, traced, correction);
+            var angles = FormattableString.Invariant(
+                $"baseAngle={baseAngle:F2}, manualPitch={manual:F2}, tracedPitch={traced:F2}, reconstructedAngle={reconstructed:F2}, renderedAngle={renderedAngle:F2}");
+            var lift = FormattableString.Invariant(
+                $"torsoRise={(_torsoRise ?? float.NaN):F3}, heightCap={heightCap:F3}, requestedElevation={requested:F3}, appliedElevation={_appliedElevation:F3}, nextElevation={_pivotElevation:F3}");
+            _log.LogInfo($"Adaptive framing ({rendererName}) {angles} in degrees. {lift} in world units.");
         }
 
         internal void SetEnabledState()
@@ -372,6 +415,7 @@ namespace LumaLens.Runtime
             _activeTarget = null;
             _activePlayer = null;
             _pivotElevation = 0f;
+            _appliedElevation = 0f;
             _torsoRise = null;
             _measuredTorso = false;
             _input?.Forget();
@@ -455,6 +499,7 @@ namespace LumaLens.Runtime
             _scope = null;
             _scopeZoom = false;
             _scopePitch = false;
+            _scopeUpdate = false;
             _zoom.CancelInput();
             _input?.Forget();
             try

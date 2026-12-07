@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.3
+
+- Drive adaptive framing with the render camera's forward vector after the native camera update. A level view gets the full lift and an overhead view uses the original pivot.
+- Use the configured height when a collider estimate would yield negligible or negative lift. Log the rendered angle, native pitch values, torso estimate, and requested and applied elevation when verbose diagnostics are enabled.
+
 ## 1.0.2
 
 - Added live Framing settings that raise the local player's native tracking origin at shallow angles. The elevation tapers away as the camera returns to top-down framing.

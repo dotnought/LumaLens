@@ -43,6 +43,9 @@ namespace LumaLens.Runtime
         private Func<object?, Transform>? _targetAdapter;
         private float _retryTargetAt;
         private float _retryContextAt;
+        private Component? _rendererOwner;
+        private Camera? _attachedRenderer;
+        private float _retryRendererAt;
 
         internal GameCamera(Type camera, ManualLogSource log)
         {
@@ -109,7 +112,7 @@ namespace LumaLens.Runtime
         internal FieldInfo? TracedPitch { get; }
         internal bool CanReadPlayerInput => _playerInput != null;
         internal bool CanIdentifyPlayer => _localPlayer != null && _trackingTarget != null && _context != null && _mode != null;
-        internal bool CanReadEffectivePitch => _baseAngle != null && _readPitch != null && _readTraced != null;
+        internal bool CanReadNativePitch => _baseAngle != null && _readPitch != null && _readTraced != null;
         internal bool CanExpandPitch => _baseAngle != null && MinPitch != null && MaxPitch != null &&
             _readPitch != null && _writePitch != null && _readTraced != null && _writeTraced != null;
 
@@ -181,6 +184,52 @@ namespace LumaLens.Runtime
             _contextOwner = null;
             _retryTargetAt = 0f;
             _retryContextAt = 0f;
+            _rendererOwner = null;
+            _attachedRenderer = null;
+            _retryRendererAt = 0f;
+        }
+
+        internal Camera? RenderingCamera(object instance)
+        {
+            if (_unityCamera != null)
+            {
+                var renderer = _unityCamera(instance);
+                return renderer != null && renderer.isActiveAndEnabled ? renderer : null;
+            }
+
+            if (!(instance is Component controller) || controller == null)
+                return null;
+
+            if (!ReferenceEquals(_rendererOwner, controller))
+            {
+                _rendererOwner = controller;
+                _attachedRenderer = null;
+                _retryRendererAt = 0f;
+            }
+
+            if (_attachedRenderer != null && _attachedRenderer.isActiveAndEnabled &&
+                _attachedRenderer.transform.IsChildOf(controller.transform))
+                return _attachedRenderer;
+
+            var now = Time.realtimeSinceStartup;
+            if (now < _retryRendererAt)
+                return null;
+
+            // With no explicit camera field, require an unambiguous renderer on this controller's hierarchy.
+            _retryRendererAt = now + 1f;
+            _attachedRenderer = null;
+            Camera? candidate = null;
+            foreach (var child in controller.GetComponentsInChildren<Camera>(false))
+            {
+                if (!child.isActiveAndEnabled || child.cameraType != CameraType.Game)
+                    continue;
+                if (candidate != null)
+                    return null;
+                candidate = child;
+            }
+
+            _attachedRenderer = candidate;
+            return candidate;
         }
 
         internal string ReadMode(object camera) => _mode?.Read(camera) ?? "";
