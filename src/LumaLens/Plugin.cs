@@ -14,7 +14,7 @@ namespace LumaLens
     {
         public const string Id = "io.github.dotnought.lumalens";
         public const string Name = "Luma Lens";
-        public const string Version = "1.0.4";
+        public const string Version = "1.0.5";
 
         private PluginSettings? _settings;
         private ZoomMotion? _zoom;
@@ -81,18 +81,25 @@ namespace LumaLens
 
         private void OnDestroy() => _settings?.Dispose();
 
-        private void ActiveSceneChanged(Scene previous, Scene next) => ResetForScene();
-        private void SceneUnloaded(Scene scene) => ResetForScene();
+        private void ActiveSceneChanged(Scene previous, Scene next) => NotifyScene(nameof(ActiveSceneChanged), next.name);
+        private void SceneUnloaded(Scene scene) => NotifyScene(nameof(SceneUnloaded), scene.name);
 
-        private void ResetForScene()
+        private void NotifyScene(string path, string scene)
         {
             SavePreference(true);
-            GuardRuntime(enabledCheck: false, sceneChanged: true);
+            try
+            {
+                _runtime?.SceneChanged(path, scene);
+            }
+            catch (Exception error)
+            {
+                _runtime?.DisableAfterError(error);
+            }
             if (!_integrationAttempted)
                 OpenProbeWindow();
         }
 
-        private void GuardRuntime(bool enabledCheck, bool sceneChanged = false)
+        private void GuardRuntime(bool enabledCheck)
         {
             try
             {
@@ -101,8 +108,6 @@ namespace LumaLens
                     _runtime?.SetEnabledState();
                     _runtime?.ReportWaitingForCamera();
                 }
-                else if (sceneChanged)
-                    _runtime?.SceneChanged();
                 else
                     _runtime?.Stop();
             }

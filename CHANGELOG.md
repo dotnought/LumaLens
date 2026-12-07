@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.5
+
+- Keep the verified local camera perspective through compatible tracking-target swaps and unrelated scene unloads. Return from ordinary interactions without a blend.
+- Reserve native handoffs for scripted or incompatible views. Report the handoff cause and native orbit patch decisions.
+
 ## 1.0.4
 
 - Keep the selected local orbit, zoom, and pivot during compatible menus and interactions while checking camera input separately.

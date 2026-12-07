@@ -38,6 +38,9 @@ namespace LumaLens.Runtime
         private readonly Func<object?, float>? _readDistance;
         private readonly Func<object?, float>? _readYaw;
         private readonly Action<object, float>? _writeYaw;
+        private readonly Action<object, float>? _writeDistance;
+        private readonly Func<object?, bool>? _isFishing;
+        private readonly Func<object?, bool>? _isPlacing;
         private Component? _player;
         private Component? _contextOwner;
         private Component? _contextPlayer;
@@ -70,6 +73,8 @@ namespace LumaLens.Runtime
                 _trackingTarget = MemberAccess.Read<object>(trackerField);
 
             _context = NamedState.Discover(_contextManager, "CurrentMode");
+            _isFishing = ReadContextFlag(_contextManager, "IsFishing");
+            _isPlacing = ReadContextFlag(_contextManager, "IsPlacing");
             var console = MemberAccess.Getter(_contextManager, "IsConsoleActive", typeof(bool))
                 ?? MemberAccess.Method(_contextManager, "IsConsoleActive", typeof(bool));
             if (console != null && (_context == null || !(_context.IsStatic && !console.IsStatic)))
@@ -98,6 +103,7 @@ namespace LumaLens.Runtime
             _readDistance = ReadFloat(Distance);
             _readYaw = ReadFloat(Yaw);
             _writeYaw = WriteFloat(Yaw);
+            _writeDistance = WriteFloat(Distance);
 
             log.LogInfo($"Camera API: {camera.FullName}; local target proof: {CanIdentifyPlayer}; PlayerInput field: {_playerInput != null}.");
             log.LogInfo($"Native contexts: {_context?.Declared ?? "CurrentMode unavailable"}; " +
@@ -127,8 +133,24 @@ namespace LumaLens.Runtime
             _readPitch != null && _writePitch != null && _readTraced != null && _writeTraced != null;
 
         internal object? PairedInput => Alive(_player) ? _playerInput?.Invoke(_player) : null;
+        internal object? ReadPairedInput(Component? knownPlayer) =>
+            knownPlayer != null ? _playerInput?.Invoke(knownPlayer) : PairedInput;
         internal Component? Player => Alive(_player) ? _player : null;
         internal string? TrackingTargetType => _lastTarget?.GetType().FullName;
+        internal string LastTargetIdentity => _lastTarget is Object target && target != null
+            ? $"{target.name}#{target.GetInstanceID()} (last resolved)" : "unavailable";
+
+        internal bool InteractionActive() => _isFishing?.Invoke(_contextOwner) == true ||
+            _isPlacing?.Invoke(_contextOwner) == true;
+
+        private static Func<object?, bool>? ReadContextFlag(Type? type, string name)
+        {
+            var getter = MemberAccess.Getter(type, name, typeof(bool)) ?? MemberAccess.Method(type, name, typeof(bool));
+            if (getter == null)
+                return null;
+            var read = MemberAccess.Read<bool>(getter);
+            return owner => (getter.IsStatic || Alive(owner)) && read(owner);
+        }
 
         internal CameraTargetStatus FindLocalTarget(object instance, out Transform? target)
         {
@@ -258,7 +280,7 @@ namespace LumaLens.Runtime
                 return "";
             if (!_context.IsStatic)
             {
-                var player = Player ?? previousLocalPlayer;
+                var player = previousLocalPlayer != null ? previousLocalPlayer : Player;
                 if (player == null)
                     return "";
                 if (!ReferenceEquals(_contextPlayer, player))
@@ -290,13 +312,15 @@ namespace LumaLens.Runtime
                 yaw ? _readYaw?.Invoke(camera) ?? float.NaN : float.NaN,
                 zoom ? _readDistance?.Invoke(camera) ?? float.NaN : float.NaN, elevation);
 
-        internal void ReapplyOrbit(object camera, CameraPerspective view, PitchSettings settings, bool pitch, bool yaw)
+        internal void ReapplyOrbit(object camera, CameraPerspective view, bool pitch, bool yaw, float nativeDistance)
         {
             if (pitch && _baseAngle != null && _writePitch != null &&
                 CameraMath.Finite(view.Pitch) && CameraMath.Finite(BaseAngle(camera)))
-                _writePitch(camera, (float)CameraMath.Clamp(view.Pitch, settings.Low, settings.High) - BaseAngle(camera));
+                _writePitch(camera, view.Pitch - BaseAngle(camera));
             if (yaw && CameraMath.Finite(view.Yaw))
                 _writeYaw?.Invoke(camera, view.Yaw);
+            if (CameraMath.Finite(nativeDistance) && nativeDistance > 0f)
+                _writeDistance?.Invoke(camera, nativeDistance);
         }
 
         internal bool LeaveExpandedPitch(object camera, float manual, float traced)

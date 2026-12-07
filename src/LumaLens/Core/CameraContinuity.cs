@@ -2,10 +2,7 @@ using System;
 
 namespace LumaLens.Core
 {
-    internal enum CameraViewMode { Native, Gameplay, Interaction }
-
-    [Flags]
-    internal enum CameraViewEvent { None = 0, Held = 1, Handoff = 2, BlendStarted = 4, BlendEnded = 8 }
+    internal enum ViewUse { Gameplay, Hold, Native }
 
     internal readonly struct CameraPerspective
     {
@@ -30,185 +27,139 @@ namespace LumaLens.Core
     {
         internal const float DefaultDuration = 0.3f;
         internal const float MaximumDuration = 2f;
-        private CameraPerspective? _selected;
+        private CameraPerspective? _saved;
         private CameraPerspective? _from;
         private float _started;
-        private bool _restorePitch = true;
-        private bool _restoreYaw = true;
-        private bool _scriptedHandoff;
+        private bool _scripted;
+        private bool _restorePitch;
+        internal ViewUse Use { get; private set; } = ViewUse.Native;
+        internal CameraPerspective? Projected { get; private set; }
+        internal bool HasSelection => _saved.HasValue;
+        internal bool Returning => _from.HasValue;
+        internal bool Reapply { get; private set; }
+        internal float RestoreDistance { get; private set; } = float.NaN;
 
-        internal CameraViewMode Mode { get; private set; }
-        internal CameraPerspective? Projection { get; private set; }
-        internal CameraPerspective? ReapplyOrbit { get; private set; }
-        internal bool HasSelection => _selected.HasValue;
-        internal bool IsRestoring => _from.HasValue && Mode == CameraViewMode.Gameplay;
-
-        internal static CameraViewMode Classify(ContextKind context, bool eligible, bool namedScript,
-            bool sameTrackingTarget, bool briefUnknownContext, bool uiOpen)
+        internal static ViewUse Decide(ContextKind context, bool scriptedMode, bool trackingMode, bool eligible,
+            bool provenCamera, bool renderReady, bool differentPlayer, bool menuInput, bool recentOwner)
         {
-            if (namedScript || context == ContextKind.Scripted)
-                return CameraViewMode.Native;
-            if (eligible)
-                return context == ContextKind.Gameplay && !uiOpen ? CameraViewMode.Gameplay : CameraViewMode.Interaction;
-
-            // A brief missing context or a presentation-only mode is tolerable while the same proven
-            // local target is still tracked. Callers never use this to authorize camera input.
-            var compatibleInteraction = context == ContextKind.Overlay || context == ContextKind.OptionalActivity ||
-                (context == ContextKind.Gameplay && uiOpen);
-            return sameTrackingTarget && (compatibleInteraction || briefUnknownContext)
-                ? CameraViewMode.Interaction : CameraViewMode.Native;
+            if (!renderReady || differentPlayer || scriptedMode || context == ContextKind.Scripted)
+                return ViewUse.Native;
+            if (eligible && context == ContextKind.Gameplay && !menuInput)
+                return ViewUse.Gameplay;
+            if (provenCamera && (menuInput || context == ContextKind.Overlay || context == ContextKind.OptionalActivity ||
+                (context == ContextKind.Gameplay && (trackingMode || recentOwner)) ||
+                (context == ContextKind.Unknown && recentOwner)))
+                return ViewUse.Hold;
+            return ViewUse.Native;
         }
 
-        internal void Capture(CameraPerspective native)
+        internal static bool SceneEndsIdentity(bool cameraAlive, bool playerAlive) => !cameraAlive || !playerAlive;
+
+        internal void Observe(CameraPerspective native)
         {
-            if (Mode == CameraViewMode.Gameplay && !_from.HasValue && !Projection.HasValue)
-                _selected = native;
+            if (Use == ViewUse.Gameplay && !Projected.HasValue)
+                _saved = native;
         }
 
-        internal CameraViewEvent Handoff(bool scripted)
+        internal void Handoff(bool scripted)
         {
-            var change = Mode != CameraViewMode.Native ? CameraViewEvent.Handoff : CameraViewEvent.None;
-            _scriptedHandoff |= scripted;
-            Mode = CameraViewMode.Native;
-            Projection = null;
-            ReapplyOrbit = null;
+            Use = ViewUse.Native;
+            _scripted |= scripted;
             _from = null;
-            return change;
+            Projected = null;
+            Reapply = false;
+            RestoreDistance = float.NaN;
         }
 
-        internal CameraViewEvent Step(CameraViewMode next, CameraPerspective native, float zoom, float now,
-            float duration, bool restoreScriptPitch, float yawPeriod)
+        internal void Step(ViewUse use, CameraPerspective native, float zoom, float now, float duration,
+            bool restoreScriptPitch, float yawPeriod)
         {
-            if (next == CameraViewMode.Native)
-                return Handoff(false);
-
-            var previous = Mode;
-            Mode = next;
-            if (next == previous && ReapplyOrbit.HasValue)
-                return CameraViewEvent.None;
-            ReapplyOrbit = null;
-            if (!(_selected is CameraPerspective selected))
+            var previous = Use;
+            Use = use;
+            if (Reapply && previous == use)
+                return;
+            Reapply = false;
+            RestoreDistance = float.NaN;
+            if (!(_saved is CameraPerspective saved))
             {
-                Projection = null;
-                return CameraViewEvent.None;
+                Projected = null;
+                return;
             }
 
-            var events = CameraViewEvent.None;
-            var nominal = native.WithZoom(zoom);
-            if (next != previous)
+            var gameplay = native.WithZoom(zoom);
+            if (previous == ViewUse.Native)
             {
-                if (previous == CameraViewMode.Native)
-                {
-                    _restorePitch = !_scriptedHandoff || restoreScriptPitch;
-                    _restoreYaw = true;
-                    _scriptedHandoff = false;
-                    _from = new CameraPerspective(native.Pitch, native.Yaw, native.Distance, 0f);
-                }
-                else if (previous == CameraViewMode.Interaction || _from.HasValue)
-                    _from = Projection ?? nominal;
-                else
-                {
-                    _restorePitch = true;
-                    _restoreYaw = true;
-                    _from = null;
-                }
-
-                if (_from.HasValue)
-                {
-                    _started = now;
-                    events |= CameraViewEvent.BlendStarted;
-                }
-
-                if (next == CameraViewMode.Interaction)
-                    events |= CameraViewEvent.Held;
+                _restorePitch = !_scripted || restoreScriptPitch;
+                _scripted = false;
+                _started = now;
+                _from = new CameraPerspective(native.Pitch, native.Yaw, native.Distance, 0f);
+            }
+            else if (previous == ViewUse.Gameplay && use == ViewUse.Hold && !_from.HasValue)
+                _restorePitch = true;
+            else if (previous == ViewUse.Hold && use == ViewUse.Gameplay && !_from.HasValue)
+            {
+                // Only a native takeover supplies a different pose to blend from.
+                var held = saved.WithZoom(zoom);
+                Projected = new CameraPerspective(_restorePitch ? held.Pitch : native.Pitch,
+                    held.Yaw, held.Distance, held.Elevation);
+                RestoreDistance = saved.Distance;
+                Reapply = true;
+                return;
             }
 
-            var destination = next == CameraViewMode.Interaction ? selected.WithZoom(zoom) : nominal;
-            destination = new CameraPerspective(_restorePitch ? selected.Pitch : native.Pitch,
-                _restoreYaw ? selected.Yaw : native.Yaw,
-                destination.Distance, destination.Elevation);
+            var framing = use == ViewUse.Hold ? saved.WithZoom(zoom) : gameplay;
+            var destination = new CameraPerspective(_restorePitch ? saved.Pitch : native.Pitch, saved.Yaw,
+                framing.Distance, framing.Elevation);
             if (_from is CameraPerspective from)
             {
                 var weight = BlendWeight(now - _started, duration);
-                if (weight >= 1f)
+                if (weight < 1f)
                 {
-                    _from = null;
-                    Projection = destination;
-                    if (next == CameraViewMode.Gameplay)
-                    {
-                        ReapplyOrbit = new CameraPerspective(_restorePitch ? destination.Pitch : float.NaN,
-                            _restoreYaw ? destination.Yaw : float.NaN, destination.Distance, destination.Elevation);
-                    }
-
-                    return events | CameraViewEvent.BlendEnded;
+                    Projected = new CameraPerspective(Blend(from.Pitch, destination.Pitch, weight),
+                        Blend(from.Yaw, destination.Yaw, weight, yawPeriod),
+                        Blend(from.Distance, destination.Distance, weight), Blend(from.Elevation, destination.Elevation, weight));
+                    return;
                 }
 
-                Projection = new CameraPerspective(
-                    _restorePitch ? Blend(from.Pitch, destination.Pitch, weight) : native.Pitch,
-                    _restoreYaw ? Blend(from.Yaw, destination.Yaw, weight, yawPeriod) : native.Yaw,
-                    Blend(from.Distance, destination.Distance, weight),
-                    Blend(from.Elevation, destination.Elevation, weight));
-                return events;
+                _from = null;
+                Projected = destination;
+                Reapply = use == ViewUse.Gameplay;
+                return;
             }
 
-            Projection = next == CameraViewMode.Interaction ? destination : (CameraPerspective?)null;
-            return events;
+            Projected = use == ViewUse.Hold ? destination : (CameraPerspective?)null;
         }
 
-        internal CameraPerspective? InterruptRestore()
+        internal void Complete(CameraPerspective native)
         {
-            if (!IsRestoring || (!_restoreYaw && !_restorePitch))
-                return null;
-
-            var current = Projection is CameraPerspective view
-                ? new CameraPerspective(_restorePitch ? view.Pitch : float.NaN,
-                    _restoreYaw ? view.Yaw : float.NaN, view.Distance, view.Elevation)
-                : (CameraPerspective?)null;
-            _restorePitch = false;
-            _restoreYaw = false;
-            return current;
+            Reapply = false;
+            Projected = null;
+            RestoreDistance = float.NaN;
+            Observe(native);
         }
 
-        internal void CompleteRestore(CameraPerspective native)
-        {
-            if (!ReapplyOrbit.HasValue)
-                return;
-
-            ReapplyOrbit = null;
-            Projection = null;
-            Capture(native);
-        }
-
-        internal void Reset()
+        internal void Clear()
         {
             Handoff(false);
-            _scriptedHandoff = false;
-            _selected = null;
+            _scripted = false;
+            _saved = null;
         }
 
-        internal static float BlendWeight(float elapsed, float duration)
+        private static float BlendWeight(float elapsed, float duration)
         {
             var seconds = CameraMath.Setting(duration, DefaultDuration, 0f, MaximumDuration);
-            var fraction = seconds == 0f ? 1f : (float)CameraMath.Clamp(elapsed / seconds, 0d, 1d);
-            return fraction * fraction * (3f - 2f * fraction);
+            var t = seconds == 0f ? 1f : (float)CameraMath.Clamp(elapsed / seconds, 0d, 1d);
+            return t * t * (3f - 2f * t);
         }
 
         private static float Blend(float from, float to, float weight, float period = 0f)
         {
             if (!CameraMath.Finite(from) || !CameraMath.Finite(to))
                 return to;
-
-            var delta = to - from;
+            var distance = to - from;
             if (period > 0f)
-            {
-                delta %= period;
-                if (delta > period * 0.5f)
-                    delta -= period;
-                else if (delta < -period * 0.5f)
-                    delta += period;
-            }
-
-            return from + delta * weight;
+                distance -= (float)Math.Round(distance / period) * period;
+            return from + distance * weight;
         }
     }
 }

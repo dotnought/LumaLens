@@ -17,7 +17,6 @@ namespace LumaLens.Runtime
         private readonly CameraRuntime _runtime;
         private readonly ManualLogSource _log;
         private TrackingOriginPatches? _framing;
-        private OrbitContinuityPatches? _continuity;
         private readonly Dictionary<MethodBase, Rewrite> _plans = new Dictionary<MethodBase, Rewrite>();
         private static readonly MethodInfo NativeMax = typeof(Mathf).GetMethod(nameof(Mathf.Max),
             new[] { typeof(float), typeof(float) })!;
@@ -65,6 +64,8 @@ namespace LumaLens.Runtime
                 plan.Min &= pitch;
                 plan.Max &= pitch;
                 plan.Terrain &= pitch;
+                plan.OrbitPitch &= pitch;
+                plan.OrbitYaw &= _camera.CanRestoreYaw;
                 if (plan.Anchor == Anchor.None && !plan.Rewrites)
                     continue;
 
@@ -72,17 +73,40 @@ namespace LumaLens.Runtime
                 try
                 {
                     var prefix = plan.Anchor == Anchor.None ? null
-                        : Hook(plan.Anchor == Anchor.Update ? nameof(EnterUpdate) : nameof(EnterOther));
+                        : Hook(plan.Method.Name switch
+                        {
+                            "Update" => nameof(EnterUpdate),
+                            "FixedUpdate" => nameof(EnterFixedUpdate),
+                            _ => nameof(EnterControl)
+                        });
                     var finalizer = plan.Anchor == Anchor.None ? null : Hook(nameof(Exit));
                     var transpiler = plan.Rewrites ? Hook(nameof(Transpile)) : null;
 
                     _harmony.Patch(plan.Method, prefix: prefix, transpiler: transpiler, finalizer: finalizer);
                     plan.Installed = true;
+                    AcceptOrbit(plan);
                 }
                 catch (Exception error)
                 {
                     _log.LogWarning($"Could not integrate camera method {plan.Method.Name}: {error.Message}");
                     _harmony.Unpatch(plan.Method, HarmonyPatchType.All, Plugin.Id);
+                }
+            }
+
+            // Some builds put the rotation reads in instance helpers reached by the native view or trace methods.
+            var roots = Array.FindAll(candidates, plan => plan != null && plan.Method.Name != "DoControl");
+            foreach (var root in roots)
+            {
+                foreach (var instruction in root!.Original)
+                {
+                    if ((instruction.opcode != OpCodes.Call && instruction.opcode != OpCodes.Callvirt) ||
+                        !(instruction.operand is MethodInfo helper) || helper.DeclaringType != _camera.Type ||
+                        helper.IsStatic || helper.ContainsGenericParameters || _plans.ContainsKey(helper) ||
+                        Array.Exists(roots, candidate => candidate!.Method == helper) ||
+                        (candidates[2]?.Method == helper) || helper.Name == "SnapToTarget" || helper.Name == "SetFollow")
+                        continue;
+
+                    PatchOrbitHelper(helper, pitch);
                 }
             }
 
@@ -97,6 +121,8 @@ namespace LumaLens.Runtime
             _runtime.ZoomPatched = updateHook && distanceHooks.Count > 0;
             _runtime.PitchPatched = updateHook && candidates[2]?.Installed == true && pitch;
             _runtime.TerrainPatched = _runtime.PitchPatched && candidates[0]?.Terrain == true;
+            _log.LogInfo($"Camera continuity orbit reads: pitch={_runtime.ContinuityPitch}, yaw={_runtime.ContinuityYaw}.");
+            ReportNativeWriters();
             _log.LogInfo($"Zoom: {(_runtime.ZoomPatched ? string.Join(", ", distanceHooks) : "inactive; native distance read or paired input unavailable")}. " +
                 $"Pitch: {(_runtime.PitchPatched ? "native DoControl bounds extended" : "inactive; validated native bounds unavailable")}. " +
                 $"Terrain pitch strength: {(_runtime.TerrainPatched ? "available" : "native correction only")}.");
@@ -118,15 +144,10 @@ namespace LumaLens.Runtime
                 _framing?.Dispose();
                 _log.LogWarning($"Adaptive framing could not inspect the native camera position: {error.Message}");
             }
-
-            _continuity = new OrbitContinuityPatches(_camera, _runtime, _log);
-            _continuity.Install(candidates[0]!.Method, candidates[1]?.Installed == true ? candidates[1]?.Method : null,
-                candidates[2]?.Installed == true ? candidates[2]?.Method : null);
         }
 
         public void Dispose()
         {
-            _continuity?.Dispose();
             _framing?.Dispose();
             _harmony.UnpatchSelf();
             if (ReferenceEquals(_instance, this))
@@ -147,13 +168,16 @@ namespace LumaLens.Runtime
             try
             {
                 var original = PatchProcessor.GetOriginalInstructions(method);
-                var plan = new Rewrite(method, anchor)
+                var plan = new Rewrite(method, anchor, original)
                 {
                     Distance = HasRead(original, _camera.Distance) && !HasWriteOrAddress(original, _camera.Distance),
                     Min = HasRead(original, _camera.MinPitch) && !HasWriteOrAddress(original, _camera.MinPitch),
                     Max = HasRead(original, _camera.MaxPitch) && !HasWriteOrAddress(original, _camera.MaxPitch),
                     Terrain = anchor == Anchor.Update && TerrainIndex(original, _camera) >= 0
                 };
+
+                if (name != "DoControl")
+                    InspectOrbit(plan);
 
                 if (HasRead(original, _camera.Distance) && !plan.Distance)
                     _log.LogWarning($"{name} writes or takes the address of m_distance. Its distance reads remain vanilla.");
@@ -167,16 +191,107 @@ namespace LumaLens.Runtime
             }
         }
 
+        private readonly HashSet<MethodInfo> _orbitHelpers = new HashSet<MethodInfo>();
+
+        private void PatchOrbitHelper(MethodInfo method, bool pitch)
+        {
+            if (!_orbitHelpers.Add(method))
+                return;
+
+            try
+            {
+                if (method.GetMethodBody() == null)
+                    return;
+
+                var plan = new Rewrite(method, Anchor.None, PatchProcessor.GetOriginalInstructions(method));
+                InspectOrbit(plan, logMissing: false);
+                plan.OrbitPitch &= pitch;
+                plan.OrbitYaw &= _camera.CanRestoreYaw;
+                if (!plan.Rewrites)
+                    return;
+
+                _plans.Add(method, plan);
+                _harmony.Patch(method, transpiler: Hook(nameof(Transpile)));
+                AcceptOrbit(plan);
+            }
+            catch (Exception error)
+            {
+                _log.LogWarning($"Camera orbit helper {method.Name} unavailable: {error.Message}");
+                if (_plans.Remove(method))
+                    _harmony.Unpatch(method, HarmonyPatchType.All, Plugin.Id);
+            }
+        }
+
+        private void InspectOrbit(Rewrite plan, bool logMissing = true)
+        {
+            plan.OrbitPitch = InspectOrbitField(plan, "pitch", "m_pitch", _camera.ManualPitch, logMissing);
+            plan.OrbitYaw = InspectOrbitField(plan, "yaw", "m_axisRotation", _camera.Yaw, logMissing);
+        }
+
+        private bool InspectOrbitField(Rewrite plan, string name, string fieldName, FieldInfo? field, bool logMissing)
+        {
+            var accepted = OrbitReadPatch.Count(plan.Original, field, out var reads, out var writes);
+            if (logMissing || reads != 0 || writes != 0)
+            {
+                var actual = _camera.Type.GetField(fieldName, MemberAccess.Instance)?.FieldType.Name ?? "missing";
+                _log.LogInfo($"Orbit probe {plan.Method.Name} {name} ({actual}): {accepted} accepted reads of {reads}, " +
+                    $"{writes} writes or address loads. Mixed methods require a render tail that cannot branch back to the mutation.");
+            }
+
+            return accepted > 0;
+        }
+
+        private void AcceptOrbit(Rewrite plan)
+        {
+            _runtime.ContinuityPitch |= plan.OrbitPitch;
+            _runtime.ContinuityYaw |= plan.OrbitYaw;
+            if (plan.OrbitYaw)
+            {
+                var period = OrbitReadPatch.YawPeriod(plan.Original, _camera.Yaw);
+                if (period > 0f)
+                    _runtime.ContinuityYawPeriod = period;
+            }
+        }
+
+        private void ReportNativeWriters()
+        {
+            var names = new HashSet<string> { "m_trackingTarget", "m_angle", "m_pitch", "m_pitch_traced", "m_axisRotation", "m_distance" };
+            foreach (var method in _camera.Type.GetMethods(MemberAccess.Instance))
+            {
+                if (method.Name != "SetFollow" && method.Name != "SnapToTarget" &&
+                    method.Name != "CameraZoomUpdated" && method.Name != "UpdatePerLevelCameraState" &&
+                    method.Name != "OnLevelChanged")
+                    continue;
+                try
+                {
+                    var touched = new HashSet<string>();
+                    foreach (var instruction in PatchProcessor.GetOriginalInstructions(method))
+                        if ((instruction.opcode == OpCodes.Stfld || instruction.opcode == OpCodes.Ldflda) &&
+                            instruction.operand is FieldInfo field && names.Contains(field.Name))
+                            touched.Add(field.Name);
+                    _log.LogInfo($"Native {method.Name} direct camera writes/address loads: " +
+                        (touched.Count != 0 ? string.Join(", ", touched) : "none observed"));
+                }
+                catch (Exception error)
+                {
+                    _log.LogInfo($"Could not inspect native {method.Name}: {error.Message}");
+                }
+            }
+        }
+
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(GetHook(name));
 
         private static MethodInfo GetHook(string name) =>
             typeof(CameraPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)!;
 
         private static void EnterUpdate(object __instance, out bool __state) =>
-            __state = _instance?._runtime.Enter(__instance, true) == true;
+            __state = _instance?._runtime.Enter(__instance, true, "TopDownTrackingCamera.Update") == true;
 
-        private static void EnterOther(object __instance, out bool __state) =>
-            __state = _instance?._runtime.Enter(__instance, false) == true;
+        private static void EnterFixedUpdate(object __instance, out bool __state) =>
+            __state = _instance?._runtime.Enter(__instance, false, "TopDownTrackingCamera.FixedUpdate") == true;
+
+        private static void EnterControl(object __instance, out bool __state) =>
+            __state = _instance?._runtime.Enter(__instance, false, "TopDownTrackingCamera.DoControl") == true;
 
         private static Exception? Exit(Exception? __exception, bool __state)
         {
@@ -235,7 +350,10 @@ namespace LumaLens.Runtime
                 (plan.Max && upperReads == 0) || (plan.Terrain && terrain < 0))
                 throw new InvalidOperationException("A validated camera instruction was changed by another transpiler.");
 
-            return result;
+            return plan.OrbitPitch || plan.OrbitYaw
+                ? OrbitReadPatch.Rewrite(result, plan.OrbitPitch ? patch._camera.ManualPitch : null, GetHook(nameof(ProjectPitch)),
+                    plan.OrbitYaw ? patch._camera.Yaw : null, GetHook(nameof(ProjectYaw)))
+                : result;
         }
 
         private static CodeInstruction MoveMetadata(CodeInstruction original, CodeInstruction first)
@@ -296,6 +414,8 @@ namespace LumaLens.Runtime
             return match;
         }
 
+        private static float ProjectPitch(object camera, float original) => _instance?._runtime.ProjectPitch(camera, original) ?? original;
+        private static float ProjectYaw(object camera, float original) => _instance?._runtime.ProjectYaw(camera, original) ?? original;
         private static float Distance(object camera, float original) => _instance?._runtime.Distance(camera, original) ?? original;
         private static float LowerPitch(object camera, float original) => _instance?._runtime.PitchLimit(camera, original, true) ?? original;
         private static float UpperPitch(object camera, float original) => _instance?._runtime.PitchLimit(camera, original, false) ?? original;
@@ -307,10 +427,11 @@ namespace LumaLens.Runtime
 
         private sealed class Rewrite
         {
-            internal Rewrite(MethodInfo method, Anchor anchor)
+            internal Rewrite(MethodInfo method, Anchor anchor, List<CodeInstruction> original)
             {
                 Method = method;
                 Anchor = anchor;
+                Original = original;
             }
 
             internal MethodInfo Method { get; }
@@ -320,7 +441,10 @@ namespace LumaLens.Runtime
             internal bool Max { get; set; }
             internal bool Terrain { get; set; }
             internal bool Installed { get; set; }
-            internal bool Rewrites => Distance || Min || Max || Terrain;
+            internal List<CodeInstruction> Original { get; }
+            internal bool OrbitPitch { get; set; }
+            internal bool OrbitYaw { get; set; }
+            internal bool Rewrites => Distance || Min || Max || Terrain || OrbitPitch || OrbitYaw;
         }
     }
 }
