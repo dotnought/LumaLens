@@ -2,6 +2,22 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.10
+
+### What's New
+
+- Fix the gameplay clearance path at ground-level pivots. Verify outward departure from initial contacts using collider surfaces, then apply the existing projection-aware sweep. Keep the v1.0.8 native activity handoff path.
+- Remove the fixed telemetry quota. Visual recording defaults to unlimited when **CaptureVisualMiB** is zero, subject to the existing free-space safeguards. **CaptureVisuals** still controls whether images are recorded.
+- Report overlap colliders and refresh metadata when their geometry changes. Prioritize indexed incidents and surrounding timeline data in share exports, recover unfinished shutdown exports on the next Development launch, and bundle the corrected offline inspector.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. Existing configured visual budgets carry over.
+
+### Known Issues
+
+Ground-level clearance and GPU capture still await gameplay validation. Navigation metadata alone does not establish a collider's visual role. Unverified colliders remain solid. v1.0.5 remains the latest stable release.
+
 ## 1.0.9
 
 ### What's New

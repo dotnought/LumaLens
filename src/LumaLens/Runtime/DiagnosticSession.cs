@@ -1,6 +1,7 @@
 #if LUMALENS_DEV
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -40,9 +41,9 @@ namespace LumaLens.Runtime
     internal sealed class DiagnosticSession
     {
         private const long MiB = 1024 * 1024;
-        private const long TextLimit = 96 * MiB;
         private const long ExportLimit = 23 * MiB;
         private const int ChunkLines = 256;
+        private const int ExportIncidentWindow = 8192;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
         private readonly BlockingCollection<Row> _rows = new BlockingCollection<Row>(768);
         private readonly BlockingCollection<VisualFrame> _images = new BlockingCollection<VisualFrame>(3);
@@ -58,18 +59,19 @@ namespace LumaLens.Runtime
         private volatile bool _canImage = true;
         private volatile bool _running = true;
 
-        internal DiagnosticSession(string root, int imageLimitMiB, string manifest)
+        internal DiagnosticSession(string root, float imageLimitMiB, string manifest)
         {
             DirectoryPath = Path.Combine(root, $"{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}Z-{Guid.NewGuid():N}");
-            _imageLimit = imageLimitMiB * MiB;
+            _imageLimit = (long)Math.Ceiling(imageLimitMiB * (double)MiB);
             _manifest = manifest;
             _worker = new Thread(WriteSession) { IsBackground = true, Name = "Luma Lens session writer" };
             _worker.Start();
+            ThreadPool.QueueUserWorkItem(_ => RecoverExports(root, DirectoryPath));
         }
 
         internal string DirectoryPath { get; }
         internal bool Active => _running && Volatile.Read(ref _stopping) == 0;
-        internal bool CanImage => Active && _canImage && _imageLimit > 0;
+        internal bool CanImage => Active && _canImage;
         internal void DropImage() => Interlocked.Increment(ref _droppedImages);
 
         internal void Record(string kind, string fields, int frame, float seconds, bool index = false, int colliderId = 0)
@@ -99,12 +101,14 @@ namespace LumaLens.Runtime
             if (Interlocked.Exchange(ref _stopping, 1) != 0)
                 return;
             _wake.Set();
-            _worker.Join(1500); // The Unity process can exit with the flushed chunks intact.
+            _worker.Join(3000); // If the export needs longer, the next session can resume it.
         }
 
         private void WriteSession()
         {
             var chunkNo = 0;
+            var incidentChunks = new Queue<int>();
+            var lastIncidentChunk = -1;
             var inChunk = 0;
             var chunkBytes = 0;
             var texts = 0L;
@@ -112,7 +116,7 @@ namespace LumaLens.Runtime
             var imageCount = 0;
             var lines = 0;
             var state = "complete";
-            var export = "pending";
+            var exportQueued = false;
             var visualStatus = "available";
             StreamWriter? chunk = null;
             try
@@ -161,7 +165,7 @@ namespace LumaLens.Runtime
                                             _canImage = false;
                                         }
                                     }
-                                    else if (visuals + bytes.Length > _imageLimit)
+                                    else if (_imageLimit > 0 && visuals + bytes.Length > _imageLimit)
                                     {
                                         visualStatus = "visual budget reached";
                                         _canImage = false;
@@ -228,12 +232,6 @@ namespace LumaLens.Runtime
                     void Append(Row row)
                     {
                         var size = Utf8.GetByteCount(row.Text) + 1;
-                        if (texts + size > TextLimit)
-                        {
-                            _canImage = false;
-                            Interlocked.Increment(ref _droppedRows);
-                            return;
-                        }
                         if (chunk == null || inChunk >= ChunkLines || chunkBytes + size > 256 * 1024)
                         {
                             chunk?.Dispose();
@@ -241,8 +239,18 @@ namespace LumaLens.Runtime
                             inChunk = chunkBytes = 0;
                         }
                         chunk.WriteLine(row.Text);
-                        if (row.Index && events.BaseStream.Position < 4 * MiB)
-                            events.WriteLine(row.Text);
+                        if (row.Index)
+                        {
+                            if (chunkNo - 1 != lastIncidentChunk)
+                            {
+                                lastIncidentChunk = chunkNo - 1;
+                                if (incidentChunks.Count == ExportIncidentWindow)
+                                    incidentChunks.Dequeue();
+                                incidentChunks.Enqueue(lastIncidentChunk);
+                            }
+                            if (events.BaseStream.Position < 4 * MiB)
+                                events.WriteLine(row.Text);
+                        }
                         if (row.ColliderId > 0)
                             File.WriteAllText(Path.Combine(DirectoryPath, $"colliders/{row.ColliderId}.json"), row.Text, Utf8);
                         texts += size;
@@ -254,8 +262,14 @@ namespace LumaLens.Runtime
 
                 chunk?.Dispose();
                 chunk = null;
+                ReleaseImages();
                 WriteSummary("pending");
-                export = Export();
+                var pending = Path.Combine(DirectoryPath, "export.pending");
+                File.WriteAllLines(pending + ".tmp", new[] { chunkNo.ToString(CultureInfo.InvariantCulture) }
+                    .Concat(incidentChunks.Select(index => index.ToString(CultureInfo.InvariantCulture))), Utf8);
+                File.Move(pending + ".tmp", pending);
+                exportQueued = true;
+                CompleteExport(DirectoryPath);
             }
             catch (Exception error)
             {
@@ -265,18 +279,24 @@ namespace LumaLens.Runtime
             {
                 _running = false;
                 _canImage = false;
+                ReleaseImages();
+                try
+                {
+                    chunk?.Dispose();
+                    if (!exportQueued)
+                        WriteSummary("unavailable");
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
+
+            void ReleaseImages()
+            {
                 while (_images.TryTake(out var left))
                 {
                     left.Release();
                     DropImage();
                 }
-                try
-                {
-                    chunk?.Dispose();
-                    WriteSummary(export);
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
             }
 
             void WriteSummary(string exportStatus)
@@ -291,44 +311,125 @@ namespace LumaLens.Runtime
         private StreamWriter Writer(string path) =>
             new StreamWriter(Path.Combine(DirectoryPath, path), false, Utf8) { NewLine = "\n" };
 
-        private string Export()
+        private static void RecoverExports(string root, string currentSession)
         {
-            var temp = Path.Combine(DirectoryPath, "share.zip.partial");
+            try
+            {
+                if (!Directory.Exists(root))
+                    return;
+                foreach (var directory in Directory.EnumerateDirectories(root))
+                    if (directory != currentSession && File.Exists(Path.Combine(directory, "export.pending")))
+                        CompleteExport(directory);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        private static bool CompleteExport(string directory)
+        {
+            var pending = Path.Combine(directory, "export.pending");
+            try
+            {
+                var root = Path.GetPathRoot(directory);
+                if (!string.IsNullOrEmpty(root) && new DriveInfo(root).AvailableFreeSpace < 64 * MiB)
+                    return false;
+                using (var journal = new StreamReader(new FileStream(pending, FileMode.Open, FileAccess.Read, FileShare.None), Utf8))
+                {
+                    var share = Path.Combine(directory, "share.zip");
+                    var summaryPath = Path.Combine(directory, "summary.json");
+                    var summary = File.ReadAllText(summaryPath, Utf8)
+                        .Replace("\"export\":\"pending\"", "\"export\":\"share.zip\"");
+                    if (!File.Exists(share))
+                    {
+                        if (!int.TryParse(journal.ReadLine(), NumberStyles.None, CultureInfo.InvariantCulture, out var chunks))
+                            return false;
+                        var incidents = new HashSet<int>();
+                        string? line;
+                        while ((line = journal.ReadLine()) != null)
+                            if (int.TryParse(line, NumberStyles.None, CultureInfo.InvariantCulture, out var index) && index < chunks)
+                                incidents.Add(index);
+                        Export(directory, chunks, incidents, summary);
+                    }
+                    File.WriteAllText(summaryPath + ".tmp", summary, Utf8);
+                    File.Replace(summaryPath + ".tmp", summaryPath, null);
+                }
+                File.Delete(pending);
+                return true;
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
+        private static void Export(string directory, int chunkCount, HashSet<int> incidentChunks, string summary)
+        {
+            var temp = Path.Combine(directory, "share.zip.partial");
             using (var output = new FileStream(temp, FileMode.Create, FileAccess.ReadWrite))
             using (var zip = new ZipArchive(output, ZipArchiveMode.Create))
             {
-                foreach (var name in new[] { "session.json", "summary.json", "events.ndjson", "inspect.html" })
-                {
-                    var source = Path.Combine(DirectoryPath, name);
-                    if (File.Exists(source) && new FileInfo(source).Length < MiB)
-                        zip.CreateEntryFromFile(source, name, CompressionLevel.Fastest);
-                }
                 var omitted = false;
-                // Each timeline file is bounded at 256 KiB. Reserve room for one
-                // additional file and the archive index before admitting a chunk.
-                foreach (var source in Directory.EnumerateFiles(Path.Combine(DirectoryPath, "timeline"), "*.ndjson")
-                    .OrderBy(path => path, StringComparer.Ordinal))
+                using (var writer = new StreamWriter(zip.CreateEntry("summary.json").Open(), Utf8))
+                    writer.Write(summary);
+                foreach (var name in new[] { "session.json", "events.ndjson", "inspect.html" })
+                {
+                    var source = Path.Combine(directory, name);
+                    if (File.Exists(source))
+                        Add(source, name);
+                }
+
+                var context = new HashSet<int>();
+                foreach (var index in incidentChunks)
+                {
+                    if (index > 0 && !incidentChunks.Contains(index - 1))
+                        context.Add(index - 1);
+                    if (index + 1 < chunkCount && !incidentChunks.Contains(index + 1))
+                        context.Add(index + 1);
+                }
+
+                AddChunks(incidentChunks.OrderByDescending(index => index));
+                AddChunks(context.OrderByDescending(index => index));
+                foreach (var source in Directory.EnumerateFiles(Path.Combine(directory, "colliders"), "*.json"))
                 {
                     if (output.Position > ExportLimit - MiB)
                     {
                         omitted = true;
                         break;
                     }
-                    zip.CreateEntryFromFile(source, "timeline/" + Path.GetFileName(source), CompressionLevel.Fastest);
+                    Add(source, "colliders/" + Path.GetFileName(source));
                 }
-                foreach (var source in Directory.EnumerateFiles(Path.Combine(DirectoryPath, "colliders"), "*.json"))
-                {
-                    if (output.Position > ExportLimit - MiB)
-                        break;
-                    zip.CreateEntryFromFile(source, "colliders/" + Path.GetFileName(source), CompressionLevel.Fastest);
-                }
+                AddChunks(Enumerable.Range(0, chunkCount)
+                    .Where(index => !incidentChunks.Contains(index) && !context.Contains(index)));
+
                 using var note = new StreamWriter(zip.CreateEntry("export.txt").Open(), Utf8);
                 note.Write(omitted
-                    ? "Share size reached. The local session retains all written telemetry and visuals."
+                    ? "Share size reached. Indexed incidents and their surrounding timeline chunks take priority. The local session retains all written telemetry and visuals."
                     : "All written timeline chunks included. Gameplay images remain in the local session.");
+
+                void AddChunks(IEnumerable<int> indexes)
+                {
+                    foreach (var index in indexes)
+                    {
+                        if (output.Position > ExportLimit - MiB)
+                        {
+                            omitted = true;
+                            break;
+                        }
+                        var name = $"timeline/{index:D6}.ndjson";
+                        Add(Path.Combine(directory, name), name);
+                    }
+                }
+
+                void Add(string source, string name)
+                {
+                    // Reserve room for the archive directory and compression overhead.
+                    if (new FileInfo(source).Length > ExportLimit - MiB - output.Position)
+                    {
+                        omitted = true;
+                        return;
+                    }
+                    zip.CreateEntryFromFile(source, name, CompressionLevel.Fastest);
+                }
             }
-            File.Move(temp, Path.Combine(DirectoryPath, "share.zip"));
-            return "share.zip";
+            File.Move(temp, Path.Combine(directory, "share.zip"));
         }
 
         private readonly struct Row

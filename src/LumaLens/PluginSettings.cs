@@ -63,7 +63,7 @@ namespace LumaLens
             CaptureCameraHistory = file.Bind("Development", "CaptureCameraHistory", true, "Continuously record local camera diagnostics for this session. Nothing is uploaded.");
             CameraCaptureKey = file.Bind("Development", "CameraCaptureKey", "<Keyboard>/f8", "Input System keyboard button path for bookmarking this diagnostic session.");
             CaptureVisuals = file.Bind("Development", "CaptureVisuals", true, "Record downscaled gameplay frames locally when asynchronous GPU readback is available.");
-            CaptureVisualMiB = Number("Development", "CaptureVisualMiB", 512f, 0f, 4096f, "Per-session visual disk budget in MiB, read at launch.");
+            CaptureVisualMiB = Number("Development", "CaptureVisualMiB", 0f, 0f, 4096f, "Per-session visual disk budget in MiB, read at launch. Zero means unlimited, subject to free disk space. Use CaptureVisuals to turn images off.");
             CaptureVisualWidth = Number("Development", "CaptureVisualWidth", 854f, 320f, 1280f, "Maximum recorded frame width in pixels.");
 #endif
             Reset = file.Bind("General", "ResetZoomNow", false, "Set to true to return to the preferred distance. This setting clears itself.");

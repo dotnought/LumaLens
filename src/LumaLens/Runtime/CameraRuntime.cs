@@ -61,6 +61,8 @@ namespace LumaLens.Runtime
         private bool _blocked;
         private float _nextClearanceEvent;
         private float _lastLoggedClearance = float.NaN;
+        private Collider? _lastLoggedBlocker;
+        private string? _lastLoggedClearanceReason;
 #endif
         private bool _loggedUnknown;
         private bool _lastEnabled;
@@ -593,12 +595,15 @@ namespace LumaLens.Runtime
                     _desiredPosition = position;
                     _effectivePosition = transform.position;
                     if (report.Blocked != _blocked || (report.Blocked &&
-                        Math.Abs(report.Safe - _lastLoggedClearance) > 0.8f))
+                        (report.Collider != _lastLoggedBlocker || report.Reason != _lastLoggedClearanceReason ||
+                            Math.Abs(report.Safe - _lastLoggedClearance) > 0.8f)))
                     {
-                        _blocked = report.Blocked;
                         var now = Time.realtimeSinceStartup;
                         if (now >= _nextClearanceEvent)
                         {
+                            _blocked = report.Blocked;
+                            _lastLoggedBlocker = report.Collider;
+                            _lastLoggedClearanceReason = report.Reason;
                             _nextClearanceEvent = now + 0.6f;
                             _lastLoggedClearance = report.Safe;
                             _diagnostics.Focus(now, 1.5f);
@@ -812,6 +817,7 @@ namespace LumaLens.Runtime
         internal void Stop()
         {
             Suspend(false, nameof(Stop), "plugin stopped");
+            _clearance.Dispose();
         }
 
         private bool MenuHasInput(bool owned, bool proven)
@@ -1151,6 +1157,9 @@ namespace LumaLens.Runtime
                 return "";
             return $",\"clearance\":{{\"reason\":{DiagnosticJson.S(report.Reason)},\"mask\":{report.Mask}," +
                 $"\"collider\":{_diagnostics.ColliderId(report.Collider)},\"ignoredCollider\":{_diagnostics.ColliderId(report.IgnoredCollider)}," +
+                $"\"eyeOverlap\":{_diagnostics.ColliderId(report.EyeOverlap)},\"planeOverlap\":{_diagnostics.ColliderId(report.PlaneOverlap)}," +
+                $"\"recoveryFloor\":{DiagnosticJson.N(report.RecoveryFloor)},\"colliderClass\":{DiagnosticJson.S(report.Collider != null ? "Solid" : null)}," +
+                $"\"eyeProbeLength\":{DiagnosticJson.N(report.Desired)},\"departureLength\":{DiagnosticJson.N(report.DepartureLength)}," +
                 $"\"ignoredClass\":{DiagnosticJson.S(report.Ignored.ToString())},\"point\":{DiagnosticJson.V(report.Point)},\"normal\":{DiagnosticJson.V(report.Normal)}," +
                 $"\"contactDistance\":{DiagnosticJson.N(report.HitDistance)},\"near\":{DiagnosticJson.N(report.Near)}," +
                 $"\"boxCenter\":{DiagnosticJson.V(report.Center)},\"probeStart\":{DiagnosticJson.V(report.ProbeStart)},\"probeLength\":{DiagnosticJson.N(report.ProbeLength)}," +

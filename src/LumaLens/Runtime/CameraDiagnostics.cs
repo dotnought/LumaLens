@@ -27,7 +27,9 @@ namespace LumaLens.Runtime
         private DiagnosticSession? _session;
         private SessionVisuals? _visuals;
         private readonly ConfigFile _config;
-        private readonly Dictionary<int, (Collider collider, int id)> _colliders = new Dictionary<int, (Collider, int)>();
+        private readonly Dictionary<int, (Collider collider, int id, Bounds bounds, Quaternion rotation, Vector3 scale, int layer, Vector3 shape, int mesh)> _colliders =
+            new Dictionary<int, (Collider, int, Bounds, Quaternion, Vector3, int, Vector3, int)>();
+        private Type? _recastType;
         private int _colliderSequence;
         private int _displayedFrame = -1;
         private int _lastCameraFrame = -1;
@@ -64,7 +66,7 @@ namespace LumaLens.Runtime
                     $"gameVersion\":{DiagnosticJson.S(Application.version)},\"unity\":{DiagnosticJson.S(Application.unityVersion)}," +
                     $"\"utc\":{DiagnosticJson.S(DateTime.UtcNow.ToString("O"))},\"realtime\":{DiagnosticJson.N(Time.realtimeSinceStartup)}}}";
                 _session = new DiagnosticSession(Path.Combine(Paths.BepInExRootPath, "LumaLens-Sessions"),
-                    (int)settings.CaptureVisualMiB.Value, manifest);
+                    settings.CaptureVisualMiB.Value, manifest);
                 _visuals = new SessionVisuals(_session);
                 config.SettingChanged += SettingsChanged;
                 config.ConfigReloaded += SettingsChanged;
@@ -166,19 +168,36 @@ namespace LumaLens.Runtime
             if (!HasSession || collider == null)
                 return 0;
             var key = collider.GetInstanceID();
-            if (_colliders.TryGetValue(key, out var known) && ReferenceEquals(known.collider, collider))
+            var knownCollider = _colliders.TryGetValue(key, out var known);
+            var bounds = collider.bounds;
+            var transform = collider.transform;
+            var rotation = transform.rotation;
+            var scale = transform.lossyScale;
+            var layer = collider.gameObject.layer;
+            var dimensions = collider switch
+            {
+                BoxCollider box => box.size,
+                SphereCollider sphere => new Vector3(sphere.radius, 0f, 0f),
+                CapsuleCollider capsule => new Vector3(capsule.radius, capsule.height, capsule.direction),
+                MeshCollider mesh => new Vector3(mesh.convex ? 1f : 0f, (int)mesh.cookingOptions, 0f),
+                _ => Vector3.zero
+            };
+            var meshId = collider is MeshCollider { sharedMesh: Mesh sourceMesh } ? sourceMesh.GetInstanceID() : 0;
+            if (knownCollider && ReferenceEquals(known.collider, collider) &&
+                (known.bounds.center - bounds.center).sqrMagnitude < 0.0004f &&
+                (known.bounds.size - bounds.size).sqrMagnitude < 0.0004f &&
+                Quaternion.Angle(known.rotation, rotation) < 1f && (known.scale - scale).sqrMagnitude < 0.0004f &&
+                known.layer == layer && known.shape == dimensions && known.mesh == meshId)
                 return known.id;
-            if (_colliders.Count >= 4096)
+            if (!knownCollider && _colliders.Count >= 4096)
                 return 0;
 
             var id = ++_colliderSequence;
-            _colliders[key] = (collider, id);
+            _colliders[key] = (collider, id, bounds, rotation, scale, layer, dimensions, meshId);
             var parts = new List<string>(8);
             for (var node = collider.transform; node != null && parts.Count < 8; node = node.parent)
                 parts.Add(node.name);
             parts.Reverse();
-            var bounds = collider.bounds;
-            var transform = collider.transform;
             var renderer = collider.GetComponent<Renderer>() ?? transform.parent?.GetComponent<Renderer>();
             var materials = renderer != null ? renderer.sharedMaterials.Take(6).Select(x => x != null ? x.shader.name : "") : Array.Empty<string>();
             var components = collider.GetComponents<Component>().Where(x => x != null).Take(16).Select(x => x.GetType().Name);
@@ -189,8 +208,12 @@ namespace LumaLens.Runtime
                 CapsuleCollider capsule => $"\"primitive\":\"capsule\",\"center\":{DiagnosticJson.V(capsule.center)},\"axis\":{capsule.direction},\"radius\":{DiagnosticJson.N(capsule.radius)},\"height\":{DiagnosticJson.N(capsule.height)}",
                 _ => "\"primitive\":\"bounds only\""
             };
-            Record("collider", $"\"id\":{id},\"kind\":{DiagnosticJson.S(collider.GetType().Name)},\"path\":{DiagnosticJson.S(string.Join("/", parts))}," +
-                $"\"layer\":{collider.gameObject.layer},\"layerName\":{DiagnosticJson.S(LayerMask.LayerToName(collider.gameObject.layer))}," +
+            _recastType ??= GameTypes.Exact("AstarPathfindingProject", "Pathfinding.RecastMeshObj");
+            var recast = _recastType == null ? null : collider.GetComponent(_recastType);
+            var navigation = recast == null ? "null" : "{" + string.Join(",", new[] { "mode", "geometrySource", "includeInScan", "solid" }
+                .Select(field => $"{DiagnosticJson.S(field)}:{DiagnosticJson.S(_recastType!.GetField(field)?.GetValue(recast)?.ToString())}")) + "}";
+            Record("collider", $"\"id\":{id},\"priorId\":{known.id},\"kind\":{DiagnosticJson.S(collider.GetType().Name)},\"path\":{DiagnosticJson.S(string.Join("/", parts))}," +
+                $"\"layer\":{layer},\"layerName\":{DiagnosticJson.S(LayerMask.LayerToName(layer))},\"recast\":{navigation}," +
                 $"\"boundsCenter\":{DiagnosticJson.V(bounds.center)},\"boundsSize\":{DiagnosticJson.V(bounds.size)}," +
                 $"\"position\":{DiagnosticJson.V(transform.position)},\"rotation\":{DiagnosticJson.Q(transform.rotation)},\"scale\":{DiagnosticJson.V(transform.lossyScale)}," +
                 $"\"renderer\":{DiagnosticJson.S(renderer != null ? renderer.name : null)},\"shaders\":[{string.Join(",", materials.Select(DiagnosticJson.S))}]," +
