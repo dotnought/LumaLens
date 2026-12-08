@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from zipfile import ZipFile
 
 from release_notes import render
@@ -24,12 +25,21 @@ def api(path):
 
 
 def releases(repo, tag):
-    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/releases?per_page=100"))
-    found = [item for page in pages for item in page if item["tag_name"] == tag]
+    rows = gh("api", "--paginate", f"repos/{repo}/releases?per_page=100", "--jq", ".[] | @json")
+    found = [item for item in map(json.loads, rows.splitlines()) if item["tag_name"] == tag]
     if len(found) > 1:
         raise ValueError(f"More than one release is associated with {tag}.")
     return found[0] if found else None
 
+
+def wait_for_release(repo, tag, *, public=False, assets=0):
+    for attempt in range(8):
+        release = releases(repo, tag)
+        if release and (not public or not release["draft"]) and len(release["assets"]) >= assets:
+            return release
+        if attempt < 7:
+            time.sleep(2)
+    raise ValueError(f"GitHub has not made the expected release state visible for {tag}.")
 
 def check_tag(repo, tag, commit, allow_missing=False):
     refs = api(f"repos/{repo}/git/matching-refs/tags/{tag}")
@@ -116,7 +126,7 @@ def publish(args):
             if not args.historical_stable:
                 create.append("--prerelease")
             gh(*create)
-        release = releases(repo, tag)
+        release = wait_for_release(repo, tag)
 
     if not release or not release["draft"] or release["name"] != title or release["body"].strip() != notes.strip():
         raise ValueError(f"Found an unrelated draft for {tag}; leaving it in place.")
@@ -124,13 +134,13 @@ def publish(args):
         raise ValueError(f"The draft for {tag} targets a different commit.")
     for name in sorted(verify_assets(release, files, repo, tag, allow_missing=True)):
         gh("release", "upload", tag, files[name], "--repo", repo)
-    verify_assets(releases(repo, tag), files, repo, tag)
+    verify_assets(wait_for_release(repo, tag, assets=len(files)), files, repo, tag)
     check_tag(repo, tag, commit, allow_missing=args.historical)
 
     stable = args.historical_stable
     gh("release", "edit", tag, "--repo", repo, "--draft=false",
        f"--prerelease={str(not stable).lower()}", f"--latest={str(stable).lower()}")
-    published = releases(repo, tag)
+    published = wait_for_release(repo, tag, public=True, assets=len(files))
     check_tag(repo, tag, commit)
     verify_assets(published, files, repo, tag)
     if published["draft"] or published["prerelease"] == stable:
