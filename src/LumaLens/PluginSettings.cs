@@ -16,8 +16,15 @@ namespace LumaLens
         internal readonly ConfigEntry<bool> RestorePitch;
         internal readonly ConfigEntry<bool> PreserveInteractions;
         internal readonly ConfigEntry<float> TransitionDuration;
+        internal readonly ConfigEntry<bool> NativeFishing;
+        internal readonly ConfigEntry<bool> NativePlacement;
         internal readonly ConfigEntry<bool> ActivityZoom;
+#if LUMALENS_DEV
         internal readonly ConfigEntry<bool> Verbose;
+        internal readonly ConfigEntry<bool> ProfileCamera;
+        internal readonly ConfigEntry<bool> CaptureCameraHistory;
+        internal readonly ConfigEntry<string> CameraCaptureKey;
+#endif
         internal readonly ConfigEntry<bool> Reset;
         private readonly ConfigEntry<float> _minimum;
         private readonly ConfigEntry<float> _maximum;
@@ -46,7 +53,12 @@ namespace LumaLens
 
             Enabled = file.Bind("General", "Enabled", true, "Enable Luma Lens during ordinary local gameplay.");
             RememberZoom = file.Bind("General", "RememberZoom", true, "Remember the selected distance multiplier when leaving the game.");
-            Verbose = file.Bind("General", "VerboseDiagnostics", false, "Log resolved inputs and changes in camera eligibility.");
+#if LUMALENS_DEV
+            Verbose = file.Bind("General", "VerboseDiagnostics", false, "Log camera state and changes in eligibility.");
+            ProfileCamera = file.Bind("Development", "ProfileCamera", false, "Report hook counts and time spent inside Luma Lens every five seconds.");
+            CaptureCameraHistory = file.Bind("Development", "CaptureCameraHistory", true, "Keep short rolling camera history in memory for incident capture.");
+            CameraCaptureKey = file.Bind("Development", "CameraCaptureKey", "<Keyboard>/f8", "Input System keyboard button path for capturing recent camera history.");
+#endif
             Reset = file.Bind("General", "ResetZoomNow", false, "Set to true to return to the preferred distance. This setting clears itself.");
 
             _minimum = Number("Zoom", "Minimum", 0.35f, 0.1f, 3f, "Closest distance, as a multiplier of the current level's vanilla distance.");
@@ -67,8 +79,12 @@ namespace LumaLens
 
             PreserveInteractions = file.Bind("Camera", "PreserveCameraDuringInteractions", true,
                 "Keep the selected camera perspective during compatible local menus and interactions.");
-            TransitionDuration = Number("Camera", "CameraTransitionDuration", CameraContinuity.DefaultDuration, 0f,
-                CameraContinuity.MaximumDuration, "Seconds to blend back to the selected camera after an interaction or scripted handoff.");
+            NativeFishing = file.Bind("Camera", "NativeCameraDuringFishing", true,
+                "Let the game follow the bobber and handle fishing camera controls during active fishing.");
+            NativePlacement = file.Bind("Camera", "NativeCameraDuringPlacement", true,
+                "Let the game move the camera independently during active object placement.");
+            TransitionDuration = Number("Camera", "CameraTransitionDuration", CameraContinuity.DefaultDuration,
+                0f, CameraContinuity.MaximumDuration, "Seconds to blend into and out of native activity cameras and return from scripted views. Zero switches immediately.");
 
             _adaptivePivot = file.Bind("Framing", "AdaptivePivotElevation", true,
                 "Raise the tracking pivot toward the local character's torso at shallow viewing angles.");

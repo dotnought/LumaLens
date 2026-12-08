@@ -12,6 +12,8 @@ namespace LumaLens.Core
         Scripted
     }
 
+    internal enum NativeActivity { None, Fishing, Placement }
+
     internal static class ContextRules
     {
         private static readonly HashSet<string> Ordinary = Names(
@@ -88,6 +90,17 @@ namespace LumaLens.Core
             !Scripted.Contains(mode) && !Overlay.Contains(mode) && (Tracking.Contains(mode) || extra.Contains(mode));
 
         internal static bool ScriptedMode(string mode) => Scripted.Contains(mode);
+
+        internal static NativeActivity Activity(string context, bool? fishing, bool? placing,
+            bool nativeFishing, bool nativePlacement)
+        {
+            // A known false flag wins over the menu's context name. Blueprint is never a placement fallback.
+            if (nativeFishing && (fishing ?? context.Equals("Fishing", StringComparison.OrdinalIgnoreCase)))
+                return NativeActivity.Fishing;
+            if (nativePlacement && (placing ?? context.Equals("Placement", StringComparison.OrdinalIgnoreCase)))
+                return NativeActivity.Placement;
+            return NativeActivity.None;
+        }
 
         internal static bool ProjectionAllowed(ContextKind context, bool tracking, bool ownsTarget) =>
             tracking && ownsTarget && (context == ContextKind.Gameplay ||

@@ -6,7 +6,6 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 archive=${1:-"$scratch/BepInEx_win_x64_5.4.23.6.zip"}
-plugin=${2:-"$root/src/LumaLens/bin/Release/net472/LumaLens.dll"}
 if [[ $# == 0 ]]; then
     curl -fsSL --retry 3 \
         https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.6/BepInEx_win_x64_5.4.23.6.zip \
@@ -21,5 +20,15 @@ output="$project/bin/Release/net472"
 
 dotnet build "$project/LumaLens.MonoSmoke.csproj" -c Release -p:RestoreLockedMode=true -p:BepInExCore="$core" \
     -p:UseSharedCompilation=false -nodeReuse:false
-MONO_PATH="$core:$output/unity-references${MONO_PATH:+:$MONO_PATH}" \
-    mono "$output/LumaLens.MonoSmoke.exe" "$plugin" "$core"
+verify() {
+    MONO_PATH="$core:$output/unity-references${MONO_PATH:+:$MONO_PATH}" \
+        mono "$output/LumaLens.MonoSmoke.exe" "$1" "$core" "$2"
+}
+
+if [[ $# -ge 2 ]]; then
+    verify "$2" "${3:-Release}"
+else
+    for flavor in Release Development; do
+        verify "$root/src/LumaLens/bin/$flavor/net472/LumaLens.dll" "$flavor"
+    done
+fi

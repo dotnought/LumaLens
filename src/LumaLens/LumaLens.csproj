@@ -1,8 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
-    <Version>1.0.5</Version>
+    <Version>1.0.6</Version>
+    <Configurations>Debug;Release;Development</Configurations>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Development'">
+    <DefineConstants>$(DefineConstants);LUMALENS_DEV</DefineConstants>
+    <Optimize>true</Optimize>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="BepInEx.Core" Version="[5.4.21]" PrivateAssets="all" />

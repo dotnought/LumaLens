@@ -89,6 +89,35 @@ namespace LumaLens.Tests
             Assert.True(float.IsNaN(state.RestoreDistance));
         }
 
+        [Theory]
+        [InlineData("Blueprint", false, false, true, true, NativeActivity.None)]
+        [InlineData("Blueprint", null, null, true, true, NativeActivity.None)]
+        [InlineData("Blueprint", false, true, true, true, NativeActivity.Placement)]
+        [InlineData("UI", true, false, true, true, NativeActivity.Fishing)]
+        [InlineData("Fishing", true, false, false, true, NativeActivity.None)]
+        [InlineData("Placement", false, true, true, false, NativeActivity.None)]
+        [InlineData("Placement", false, false, true, true, NativeActivity.None)]
+        [InlineData("Fishing", null, false, true, true, NativeActivity.Fishing)]
+        public void NativeTakeoverUsesActualActivityAndIndependentSettings(string context, bool? fishing, bool? placing,
+            bool nativeFishing, bool nativePlacement, object expected) =>
+            Assert.Equal(expected, ContextRules.Activity(context, fishing, placing, nativeFishing, nativePlacement));
+
+        [Fact]
+        public void NativeActivitySuspendsProjectionAndRestoresTheEntireSelection()
+        {
+            var state = Start();
+            state.Handoff(false);
+            Assert.Equal(ViewUse.Native, state.Use);
+            Assert.Null(state.Projected);
+            state.ResumeActivity(0.5f);
+            Assert.True(state.Reapply);
+            Assert.Equal(Selected.Pitch, state.Projected!.Value.Pitch);
+            Assert.Equal(Selected.Yaw, state.Projected.Value.Yaw);
+            Assert.Equal(Selected.Elevation, state.Projected.Value.Elevation);
+            Assert.Equal(4f, state.Projected.Value.Distance);
+            Assert.Equal(Selected.Distance, state.RestoreDistance);
+        }
+
         private static CameraContinuity Start()
         {
             var state = new CameraContinuity();

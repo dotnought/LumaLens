@@ -14,7 +14,12 @@ namespace LumaLens
     {
         public const string Id = "io.github.dotnought.lumalens";
         public const string Name = "Luma Lens";
-        public const string Version = "1.0.5";
+        public const string Version = "1.0.6";
+#if LUMALENS_DEV
+        internal const string BuildType = "Development";
+#else
+        internal const string BuildType = "Release";
+#endif
 
         private PluginSettings? _settings;
         private ZoomMotion? _zoom;
@@ -37,7 +42,7 @@ namespace LumaLens
             var initial = _settings.Zoom.SessionStart(_settings.RememberZoom.Value, saved);
             _zoom = new ZoomMotion(initial);
             _preference = new ZoomPreference(saved, initial);
-            Logger.LogInfo($"{Name} {Version}; {Application.productName} {Application.version}; Unity {Application.unityVersion}.");
+            Logger.LogInfo($"{Name} {Version} ({BuildType}); {Application.productName} {Application.version}; Unity {Application.unityVersion}.");
         }
 
         private void OnEnable()
@@ -62,6 +67,9 @@ namespace LumaLens
             }
 
             GuardRuntime(enabledCheck: true);
+#if LUMALENS_DEV
+            _runtime?.DevelopmentTick();
+#endif
             SavePreference(false);
         }
 

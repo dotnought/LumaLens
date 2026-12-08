@@ -35,6 +35,9 @@ namespace LumaLens.Core
         internal ViewUse Use { get; private set; } = ViewUse.Native;
         internal CameraPerspective? Projected { get; private set; }
         internal bool HasSelection => _saved.HasValue;
+#if LUMALENS_DEV
+        internal CameraPerspective? Saved => _saved;
+#endif
         internal bool Returning => _from.HasValue;
         internal bool Reapply { get; private set; }
         internal float RestoreDistance { get; private set; } = float.NaN;
@@ -59,6 +62,12 @@ namespace LumaLens.Core
         {
             if (Use == ViewUse.Gameplay && !Projected.HasValue)
                 _saved = native;
+        }
+
+        internal void ObserveGameplay(CameraPerspective native)
+        {
+            Use = ViewUse.Gameplay;
+            Observe(native);
         }
 
         internal void Handoff(bool scripted)
@@ -130,6 +139,17 @@ namespace LumaLens.Core
             Projected = use == ViewUse.Hold ? destination : (CameraPerspective?)null;
         }
 
+        internal void ResumeActivity(float zoom, ViewUse use = ViewUse.Gameplay)
+        {
+            Use = use;
+            _scripted = false;
+            _restorePitch = true;
+            _from = null;
+            Projected = _saved?.WithZoom(zoom);
+            RestoreDistance = _saved?.Distance ?? float.NaN;
+            Reapply = use == ViewUse.Gameplay && Projected.HasValue;
+        }
+
         internal void Complete(CameraPerspective native)
         {
             Reapply = false;
@@ -145,7 +165,7 @@ namespace LumaLens.Core
             _saved = null;
         }
 
-        private static float BlendWeight(float elapsed, float duration)
+        internal static float BlendWeight(float elapsed, float duration)
         {
             var seconds = CameraMath.Setting(duration, DefaultDuration, 0f, MaximumDuration);
             var t = seconds == 0f ? 1f : (float)CameraMath.Clamp(elapsed / seconds, 0d, 1d);

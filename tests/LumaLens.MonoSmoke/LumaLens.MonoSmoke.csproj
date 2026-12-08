@@ -24,6 +24,7 @@
     <ItemGroup>
       <UnityReference Include="$(PkgUnityEngine_Modules)/lib/net45/UnityEngine.dll" />
       <UnityReference Include="$(PkgUnityEngine_Modules)/lib/net45/UnityEngine.CoreModule.dll" />
+      <UnityReference Include="$(PkgUnityEngine_Modules)/lib/net45/UnityEngine.PhysicsModule.dll" />
       <UnityReference Include="$(PkgUnityEngine_Modules)/lib/net45/UnityEngine.SharedInternalsModule.dll" />
     </ItemGroup>
     <Copy SourceFiles="@(UnityReference)" DestinationFolder="$(OutDir)unity-references" SkipUnchangedFiles="true" />

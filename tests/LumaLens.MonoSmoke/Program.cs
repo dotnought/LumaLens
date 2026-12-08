@@ -16,22 +16,22 @@ namespace LumaLens.MonoSmoke
     {
         private static readonly HashSet<string> AllowedReferences = new HashSet<string>(StringComparer.Ordinal)
         {
-            "mscorlib", "System", "System.Core", "BepInEx", "0Harmony", "UnityEngine.CoreModule"
+            "mscorlib", "System", "System.Core", "BepInEx", "0Harmony", "UnityEngine.CoreModule", "UnityEngine.PhysicsModule"
         };
 
         private static bool _finalized;
 
         private static int Main(string[] args)
         {
-            if (args.Length != 2 || Type.GetType("Mono.Runtime") == null)
+            if (args.Length != 3 || Type.GetType("Mono.Runtime") == null)
             {
-                Console.Error.WriteLine("Usage: mono LumaLens.MonoSmoke.exe <LumaLens.dll> <official BepInEx/core>");
+                Console.Error.WriteLine("Usage: mono LumaLens.MonoSmoke.exe <LumaLens.dll> <official BepInEx/core> <Release|Development>");
                 return 1;
             }
 
             try
             {
-                CheckAssembly(args[0], Path.GetFullPath(args[1]));
+                CheckAssembly(args[0], Path.GetFullPath(args[1]), args[2]);
                 CheckHarmony();
                 CheckTrackingOrigin();
                 CheckCameraContinuity();
@@ -44,7 +44,7 @@ namespace LumaLens.MonoSmoke
             }
         }
 
-        private static void CheckAssembly(string path, string bepInExCore)
+        private static void CheckAssembly(string path, string bepInExCore, string flavor)
         {
             using var definition = AssemblyDefinition.ReadAssembly(path);
             var module = definition.MainModule;
@@ -58,6 +58,27 @@ namespace LumaLens.MonoSmoke
                 attribute.AttributeType.FullName == "System.Runtime.Versioning.TargetFrameworkAttribute");
             Require((string)framework.ConstructorArguments[0].Value == ".NETFramework,Version=v4.7.2",
                 "The plugin must target .NET Framework 4.7.2.");
+
+            var plugin = module.GetType("LumaLens.Plugin");
+            var metadata = plugin.CustomAttributes.Single(attribute => attribute.AttributeType.FullName == "BepInEx.BepInPlugin");
+            Require((string)metadata.ConstructorArguments[0].Value == "io.github.dotnought.lumalens" &&
+                (string)metadata.ConstructorArguments[2].Value == definition.Name.Version.ToString(3),
+                "The BepInEx plugin GUID and plugin/assembly versions must match the installation contract.");
+            var development = flavor == "Development";
+            Require(development || flavor == "Release", $"Unknown build flavor {flavor}.");
+            Require((string)plugin.Fields.Single(field => field.Name == "BuildType").Constant == flavor &&
+                (module.GetType("LumaLens.Runtime.CameraDiagnostics") != null) == development &&
+                module.GetType("LumaLens.PluginSettings").Fields.Any(field => field.Name == "CameraCaptureKey") == development &&
+                module.GetType("LumaLens.Runtime.CameraPatches").Methods.Any(method => method.Name == "ReportNativeWriters") == development,
+                $"Unexpected diagnostic content in the {flavor} build.");
+            var settings = module.GetType("LumaLens.PluginSettings");
+            foreach (var key in new[] { "Verbose", "ProfileCamera", "CaptureCameraHistory", "CameraCaptureKey" })
+                Require(settings.Fields.Any(field => field.Name == key) == development, $"Unexpected {key} setting in {flavor}.");
+            var debugging = definition.CustomAttributes.SingleOrDefault(attribute =>
+                attribute.AttributeType.FullName == "System.Diagnostics.DebuggableAttribute");
+            Require(debugging == null || ((int)debugging.ConstructorArguments[0].Value & 256) == 0,
+                $"{flavor} must be optimized.");
+            Console.WriteLine($"Verified {flavor} build metadata and development feature isolation.");
 
             var harmony = typeof(Harmony).Assembly;
             var expectedHarmony = AssemblyName.GetAssemblyName(Path.Combine(bepInExCore, "0Harmony.dll"));

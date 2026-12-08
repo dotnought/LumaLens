@@ -39,8 +39,8 @@ namespace LumaLens.Runtime
         private readonly Func<object?, float>? _readYaw;
         private readonly Action<object, float>? _writeYaw;
         private readonly Action<object, float>? _writeDistance;
-        private readonly Func<object?, bool>? _isFishing;
-        private readonly Func<object?, bool>? _isPlacing;
+        private readonly Func<object?, bool?>? _isFishing;
+        private readonly Func<object?, bool?>? _isPlacing;
         private Component? _player;
         private Component? _contextOwner;
         private Component? _contextPlayer;
@@ -109,6 +109,7 @@ namespace LumaLens.Runtime
             log.LogInfo($"Native contexts: {_context?.Declared ?? "CurrentMode unavailable"}; " +
                 $"context source: {(_context?.IsStatic == true ? "static" : "local ControlContextManager")}.");
             log.LogInfo($"Native camera modes: {_mode?.Declared ?? "Mode unavailable"}.");
+            log.LogInfo($"Native activity flags: IsFishing={_isFishing != null}, IsPlacing={_isPlacing != null}.");
             if (!CanIdentifyPlayer)
                 log.LogWarning($"Required camera members found: LocalPlayerController={_localPlayer != null}, " +
                     $"tracking target={_trackingTarget != null}, CurrentMode={_context != null}, Mode={_mode != null}.");
@@ -143,13 +144,16 @@ namespace LumaLens.Runtime
         internal bool InteractionActive() => _isFishing?.Invoke(_contextOwner) == true ||
             _isPlacing?.Invoke(_contextOwner) == true;
 
-        private static Func<object?, bool>? ReadContextFlag(Type? type, string name)
+        internal (bool? fishing, bool? placing) ReadActivity() =>
+            (_isFishing?.Invoke(_contextOwner), _isPlacing?.Invoke(_contextOwner));
+
+        private static Func<object?, bool?>? ReadContextFlag(Type? type, string name)
         {
             var getter = MemberAccess.Getter(type, name, typeof(bool)) ?? MemberAccess.Method(type, name, typeof(bool));
             if (getter == null)
                 return null;
             var read = MemberAccess.Read<bool>(getter);
-            return owner => (getter.IsStatic || Alive(owner)) && read(owner);
+            return owner => getter.IsStatic || Alive(owner) ? read(owner) : (bool?)null;
         }
 
         internal CameraTargetStatus FindLocalTarget(object instance, out Transform? target)

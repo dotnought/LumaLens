@@ -79,7 +79,8 @@ namespace LumaLens.Runtime
                             "FixedUpdate" => nameof(EnterFixedUpdate),
                             _ => nameof(EnterControl)
                         });
-                    var finalizer = plan.Anchor == Anchor.None ? null : Hook(nameof(Exit));
+                    var finalizer = plan.Anchor == Anchor.None ? null :
+                        Hook(plan.Method.Name == "Update" ? nameof(ExitUpdate) : nameof(Exit));
                     var transpiler = plan.Rewrites ? Hook(nameof(Transpile)) : null;
 
                     _harmony.Patch(plan.Method, prefix: prefix, transpiler: transpiler, finalizer: finalizer);
@@ -122,7 +123,9 @@ namespace LumaLens.Runtime
             _runtime.PitchPatched = updateHook && candidates[2]?.Installed == true && pitch;
             _runtime.TerrainPatched = _runtime.PitchPatched && candidates[0]?.Terrain == true;
             _log.LogInfo($"Camera continuity orbit reads: pitch={_runtime.ContinuityPitch}, yaw={_runtime.ContinuityYaw}.");
+#if LUMALENS_DEV
             ReportNativeWriters();
+#endif
             _log.LogInfo($"Zoom: {(_runtime.ZoomPatched ? string.Join(", ", distanceHooks) : "inactive; native distance read or paired input unavailable")}. " +
                 $"Pitch: {(_runtime.PitchPatched ? "native DoControl bounds extended" : "inactive; validated native bounds unavailable")}. " +
                 $"Terrain pitch strength: {(_runtime.TerrainPatched ? "available" : "native correction only")}.");
@@ -231,6 +234,7 @@ namespace LumaLens.Runtime
         private bool InspectOrbitField(Rewrite plan, string name, string fieldName, FieldInfo? field, bool logMissing)
         {
             var accepted = OrbitReadPatch.Count(plan.Original, field, out var reads, out var writes);
+#if LUMALENS_DEV
             if (logMissing || reads != 0 || writes != 0)
             {
                 var actual = _camera.Type.GetField(fieldName, MemberAccess.Instance)?.FieldType.Name ?? "missing";
@@ -238,6 +242,7 @@ namespace LumaLens.Runtime
                     $"{writes} writes or address loads. Mixed methods require a render tail that cannot branch back to the mutation.");
             }
 
+#endif
             return accepted > 0;
         }
 
@@ -253,6 +258,7 @@ namespace LumaLens.Runtime
             }
         }
 
+#if LUMALENS_DEV
         private void ReportNativeWriters()
         {
             var names = new HashSet<string> { "m_trackingTarget", "m_angle", "m_pitch", "m_pitch_traced", "m_axisRotation", "m_distance" };
@@ -279,6 +285,7 @@ namespace LumaLens.Runtime
             }
         }
 
+#endif
         private static HarmonyMethod Hook(string name) => new HarmonyMethod(GetHook(name));
 
         private static MethodInfo GetHook(string name) =>
@@ -292,6 +299,16 @@ namespace LumaLens.Runtime
 
         private static void EnterControl(object __instance, out bool __state) =>
             __state = _instance?._runtime.Enter(__instance, false, "TopDownTrackingCamera.DoControl") == true;
+
+        private static Exception? ExitUpdate(object __instance, Exception? __exception, bool __state)
+        {
+            _instance?._runtime.Exit(__state, __exception == null);
+#if LUMALENS_DEV
+            if (__exception == null)
+                _instance?._runtime.InspectNativeUpdate(__instance);
+#endif
+            return __exception;
+        }
 
         private static Exception? Exit(Exception? __exception, bool __state)
         {

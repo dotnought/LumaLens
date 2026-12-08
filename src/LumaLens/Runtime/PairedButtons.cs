@@ -112,9 +112,21 @@ namespace LumaLens.Runtime
                 _revision = settings.BindingRevision;
                 _devices.Clear();
                 _devices.AddRange(_nextDevices);
-                Resolve(settings.ZoomIn, _in, settings.Verbose.Value);
-                Resolve(settings.ZoomOut, _out, settings.Verbose.Value);
-                Resolve(settings.ResetPaths, _reset, settings.Verbose.Value);
+                Resolve(settings.ZoomIn, _in
+#if LUMALENS_DEV
+                    , settings.Verbose.Value
+#endif
+                    );
+                Resolve(settings.ZoomOut, _out
+#if LUMALENS_DEV
+                    , settings.Verbose.Value
+#endif
+                    );
+                Resolve(settings.ResetPaths, _reset
+#if LUMALENS_DEV
+                    , settings.Verbose.Value
+#endif
+                    );
             }
 
             try
@@ -128,6 +140,32 @@ namespace LumaLens.Runtime
             }
             return changed;
         }
+
+#if LUMALENS_DEV
+        private object? _captureKeyboard;
+        private object? _captureKey;
+        private string? _capturePath;
+        private bool _captureHeld;
+
+        internal bool CapturePressed(string path)
+        {
+            var keyboard = _currentKeyboard(null);
+            if (!ReferenceEquals(keyboard, _captureKeyboard) || path != _capturePath)
+            {
+                _captureKeyboard = keyboard;
+                _capturePath = path;
+                _captureKey = Available(keyboard) && BindingPaths.Keyboard(path) ? _findControl(keyboard, path) : null;
+                if (!_button.IsInstanceOfType(_captureKey))
+                    _captureKey = null;
+                _captureHeld = false;
+            }
+
+            var held = _captureKey != null && Available(keyboard) && _held(_captureKey);
+            var pressed = held && !_captureHeld;
+            _captureHeld = held;
+            return pressed;
+        }
+#endif
 
         internal ZoomButtons Read()
         {
@@ -164,7 +202,11 @@ namespace LumaLens.Runtime
             return false;
         }
 
-        private void Resolve(string[] paths, List<object> controls, bool verbose)
+        private void Resolve(string[] paths, List<object> controls
+#if LUMALENS_DEV
+            , bool verbose
+#endif
+            )
         {
             controls.Clear();
             foreach (var path in paths)
@@ -189,8 +231,10 @@ namespace LumaLens.Runtime
 
                 if (hasDevice && !resolved && _reportedUnresolved.Add(path))
                     _log.LogWarning($"'{path}' did not resolve to a button on the active {layout.Name} device.");
+#if LUMALENS_DEV
                 else if (resolved && verbose)
                     _log.LogInfo($"Resolved {path}.");
+#endif
             }
         }
 
