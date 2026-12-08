@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.6
+
+- Let the native camera follow the fishing bobber and move independently during active building placement. Each takeover is configurable. Ordinary menus keep the selected perspective.
+- Blend the rendered camera into and out of supported native activities while retaining native tracking and collision. Restore the saved perspective when local gameplay resumes.
+- Build separate optimized Release and Development DLLs. Development adds camera inspection, mod-only profiling, and an F8 incident capture.
+- Give packaged DLLs build-specific timestamps so BepInEx refreshes its cached version metadata after an update.
+
 ## 1.0.5
 
 - Keep the verified local camera perspective through compatible tracking-target swaps and unrelated scene unloads. Return from ordinary interactions without a blend.

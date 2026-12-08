@@ -24,8 +24,10 @@ jobs:
           global-json-file: global.json
       - name: Restore locked dependencies
         run: dotnet restore LumaLens.sln --locked-mode
-      - name: Compile
-        run: dotnet build LumaLens.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true
+      - name: Compile both build flavors
+        run: |
+          dotnet build LumaLens.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true
+          dotnet build LumaLens.sln -c Development --no-restore -p:ContinuousIntegrationBuild=true
       - name: Run tests
         run: dotnet test LumaLens.sln -c Release --no-build --no-restore
       - name: Install Mono for runtime verification
@@ -37,24 +39,39 @@ jobs:
       - name: Verify plugin assembly references and official BepInEx Harmony on Mono
         run: bash scripts/check-runtime.sh
       - name: Package and verify
+        id: package
         shell: bash
         run: |
           args=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             args+=(--expected-tag "$GITHUB_REF_NAME")
           fi
-          python3 scripts/package.py "${args[@]}"
-          cd dist
-          sha256sum --check --strict ./*.zip.sha256
-      - name: Upload install ZIP
+          python3 scripts/package.py --configuration Release --output dist/release "${args[@]}"
+          python3 scripts/package.py --configuration Development --output dist/development "${args[@]}"
+          for flavor in release development; do
+            (cd "dist/$flavor" && sha256sum --check --strict ./*.zip.sha256)
+          done
+      - name: Upload Release ZIP
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: dist/*.zip
+          path: dist/release/*.zip
           archive: false
           if-no-files-found: error
-      - name: Upload SHA-256 checksum
+      - name: Upload Release SHA-256 checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: dist/*.zip.sha256
+          path: dist/release/*.zip.sha256
+          archive: false
+          if-no-files-found: error
+      - name: Upload Development ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/development/*.zip
+          archive: false
+          if-no-files-found: error
+      - name: Upload Development SHA-256 checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/development/*.zip.sha256
           archive: false
           if-no-files-found: error
