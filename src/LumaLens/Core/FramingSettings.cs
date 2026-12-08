@@ -51,15 +51,6 @@ namespace LumaLens.Core
             return (float)(Math.Atan2(-forwardY, horizontal) * (180d / Math.PI));
         }
 
-        internal static float ReconstructedPitch(float baseAngle, float manual, float traced, float correction)
-        {
-            if (!CameraMath.Finite(baseAngle) || !CameraMath.Finite(manual) || !CameraMath.Finite(traced))
-                return float.NaN;
-
-            var raised = Math.Max(manual, traced);
-            return baseAngle + (correction == 1f ? raised : manual + (raised - manual) * correction);
-        }
-
         internal static float? TorsoRise(float bodyBottom, float bodyHeight, float pivotY)
         {
             if (!CameraMath.Finite(bodyBottom) || !CameraMath.Finite(bodyHeight) || !CameraMath.Finite(pivotY) ||

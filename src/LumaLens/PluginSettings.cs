@@ -35,7 +35,8 @@ namespace LumaLens
         private readonly ConfigEntry<float> _smoothing;
         private readonly ConfigEntry<float> _lowest;
         private readonly ConfigEntry<float> _highest;
-        private readonly ConfigEntry<float> _terrain;
+        internal readonly ConfigEntry<bool> DynamicObstructionAvoidance;
+        internal readonly ConfigEntry<float> DistanceRecoveryDuration;
         private readonly ConfigEntry<bool> _adaptivePivot;
         private readonly ConfigEntry<float> _maximumPivotHeight;
         private readonly ConfigEntry<float> _fullElevationAngle;
@@ -72,8 +73,10 @@ namespace LumaLens
             ExpandedPitch = file.Bind("Camera", "ExpandedPitch", true, "Expand the native right-stick and mouse vertical camera range.");
             _lowest = Number("Camera", "LowestAngle", 5f, 0f, 85f, "Shallowest requested angle in degrees below horizontal.");
             _highest = Number("Camera", "HighestAngle", 82f, 0f, 85f, "Steepest requested angle in degrees below horizontal.");
-            _terrain = Number("Camera", "TerrainPitchStrength", 1f, 0f, 1f,
-                "Influence of automatic upward terrain pitch in the supported camera update. 1 preserves native behavior. Lower values can increase clipping.");
+            DynamicObstructionAvoidance = file.Bind("Camera", "DynamicObstructionAvoidance", true,
+                "Bring the gameplay camera closer along the selected angle when solid scenery blocks its path.");
+            DistanceRecoveryDuration = Number("Camera", "DistanceRecoveryDuration", 0.25f, 0f, 2f,
+                "Seconds for the camera to recover most of its selected distance when a path clears. Zero restores distance immediately.");
             RestorePitch = file.Bind("Camera", "RestoreAfterScriptedCamera", true,
                 "Restore the selected manual angle when the same local player and camera return from a scripted view.");
 
@@ -147,7 +150,7 @@ namespace LumaLens
         {
             Zoom = new ZoomSettings(_minimum.Value, _maximum.Value, _preferred.Value, _speed.Value,
                 _tap.Value, _delay.Value, _smoothing.Value);
-            Pitch = new PitchSettings(_lowest.Value, _highest.Value, _terrain.Value);
+            Pitch = new PitchSettings(_lowest.Value, _highest.Value);
             Framing = new FramingSettings(_adaptivePivot.Value, _maximumPivotHeight.Value,
                 _fullElevationAngle.Value, _nativePivotAngle.Value);
         }

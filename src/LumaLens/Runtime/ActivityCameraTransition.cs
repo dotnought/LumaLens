@@ -11,6 +11,8 @@ namespace LumaLens.Runtime
     internal sealed class ActivityCameraTransition
     {
         private readonly ManualLogSource _log;
+        private readonly CameraClearance _clearance;
+        private readonly Vector3[] _corners = new Vector3[4];
         private Camera? _camera;
         private Pose? _shown;
         private Pose? _original;
@@ -21,6 +23,7 @@ namespace LumaLens.Runtime
         private float _lastRenderAt;
         private bool _recovering;
         private bool _nativeOrientation;
+        private bool _returning;
         private Transform? _player;
         private Transform? _target;
         private int _blockers = Physics.DefaultRaycastLayers;
@@ -34,13 +37,14 @@ namespace LumaLens.Runtime
 
         internal bool Blending => _duration > 0f;
 
-        internal ActivityCameraTransition(ManualLogSource log
+        internal ActivityCameraTransition(ManualLogSource log, CameraClearance clearance
 #if LUMALENS_DEV
             , CameraDiagnostics diagnostics
 #endif
             )
         {
             _log = log;
+            _clearance = clearance;
 #if LUMALENS_DEV
             _diagnostics = diagnostics;
 #endif
@@ -86,6 +90,7 @@ namespace LumaLens.Runtime
             if (_camera == null || !(_shown is Pose from))
                 return;
             _from = from;
+            _returning = returning;
             _start = _lastRenderAt = now;
             _recovering = _nativeOrientation = false;
             _duration = CameraMath.Setting(duration, CameraContinuity.DefaultDuration, 0f, CameraContinuity.MaximumDuration);
@@ -139,22 +144,23 @@ namespace LumaLens.Runtime
                 var native = new Pose(transform.position, transform.rotation);
                 var previous = _shown ?? _from;
                 var ideal = Vector3.Lerp(_from.position, native.position, weight);
-                var radius = Mathf.Clamp(camera.nearClipPlane * 0.5f, 0.05f, 0.18f);
+                var radius = _returning ? CameraClearance.NearPlaneRadius(camera, _corners) :
+                    Mathf.Clamp(camera.nearClipPlane * 0.5f, 0.05f, 0.18f);
                 var desired = _recovering ? Vector3.Lerp(previous.position, ideal,
                     1f - Mathf.Exp(-delta / Mathf.Max(0.025f, _duration * 0.15f))) : ideal;
-                var position = Advance(previous.position, desired, radius, out var hit);
-                var blocked = hit != null;
+                var position = Advance(previous.position, desired, radius, out var hit, out var saturated);
+                var blocked = hit != null || saturated;
                 _recovering |= blocked;
 
                 // A blocked segment first advances to its clearance, then tries the
                 // tangent on the following frame. Disconnected paths must eventually
                 // use the native camera, whose own visibility and collision remain active.
-                var atDestination = (position - native.position).sqrMagnitude < 0.0025f && hit == null;
+                var atDestination = (position - native.position).sqrMagnitude < 0.0025f && !blocked;
                 var expired = elapsed >= _duration + Mathf.Clamp(_duration, 0.18f, 0.5f);
 #if LUMALENS_DEV
                 if (_diagnostics.Detailed(now))
                     _diagnostics.Event($"Presentation blend ({_direction}); t={elapsed:F3}s, weight={weight:F3}, " +
-                        $"radius={radius:F3}, mask=0x{_blockers:X}, collider={hit?.name ?? "clear"}, layer={hit?.gameObject.layer}, " +
+                        $"radius={radius:F3}, mask=0x{QueryMask:X}, collider={hit?.name ?? "clear"}, layer={hit?.gameObject.layer}, saturated={saturated}, " +
                         $"nativeInput={_nativeOrientation}, from={previous.position:F3}, desired={desired:F3}, " +
                         $"safe={position:F3}, native={native.position:F3}.", routine: true);
 #endif
@@ -204,18 +210,27 @@ namespace LumaLens.Runtime
             return Mathf.Atan2(-right.z, right.x) * Mathf.Rad2Deg;
         }
 
-        private Vector3 Advance(Vector3 from, Vector3 desired, float radius, out Collider? obstruction)
+        private int QueryMask => _returning && _clearance.Mask != 0 ? _clearance.Mask : _blockers;
+
+        private Vector3 Advance(Vector3 from, Vector3 desired, float radius, out Collider? obstruction, out bool saturated)
         {
-            var position = Sweep(from, desired, radius, out var contact);
+            var position = Sweep(from, desired, radius, out var contact, out saturated);
             obstruction = contact.collider;
+            if (saturated)
+                return from;
             if (obstruction != null)
             {
                 var tangent = Vector3.ProjectOnPlane(desired - position, contact.normal);
-                position = Sweep(position, position + tangent, radius, out _);
+                position = Sweep(position, position + tangent, radius, out _, out saturated);
             }
 
             var count = Physics.OverlapSphereNonAlloc(position, radius, _overlaps,
-                _blockers, QueryTriggerInteraction.Ignore);
+                QueryMask, QueryTriggerInteraction.Ignore);
+            if (count == _overlaps.Length)
+            {
+                saturated = true;
+                return from;
+            }
             for (var i = 0; i < count; i++)
             {
                 if (Ignored(_overlaps[i]))
@@ -226,9 +241,10 @@ namespace LumaLens.Runtime
             return position;
         }
 
-        private Vector3 Sweep(Vector3 from, Vector3 to, float radius, out RaycastHit nearest)
+        private Vector3 Sweep(Vector3 from, Vector3 to, float radius, out RaycastHit nearest, out bool saturated)
         {
             nearest = default;
+            saturated = false;
             var offset = to - from;
             var length = offset.magnitude;
             if (length < 0.001f)
@@ -236,7 +252,12 @@ namespace LumaLens.Runtime
 
             var direction = offset / length;
             var count = Physics.SphereCastNonAlloc(from, radius, direction, _hits, length,
-                _blockers, QueryTriggerInteraction.Ignore);
+                QueryMask, QueryTriggerInteraction.Ignore);
+            if (count == _hits.Length)
+            {
+                saturated = true;
+                return from;
+            }
             var clearance = length;
             for (var i = 0; i < count; i++)
             {
@@ -252,6 +273,8 @@ namespace LumaLens.Runtime
 
         private bool Ignored(Collider collider)
         {
+            if (_returning && _clearance.Mask != 0)
+                return _clearance.Ignore(collider, _player, _target);
             if (collider == null)
                 return true;
             var subject = collider.transform;

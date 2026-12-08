@@ -12,7 +12,7 @@ namespace LumaLens.Tests
         [InlineData(45f, -37f, 40f)]
         public void PitchLimitsAreAbsoluteDegreesTranslatedIntoLevelOffsets(float angle, float min, float max)
         {
-            var settings = new PitchSettings(5, 82, 1);
+            var settings = new PitchSettings(5, 82);
             Assert.Equal(min, settings.Limit(angle, -10, true));
             Assert.Equal(max, settings.Limit(angle, 30, false));
         }
@@ -40,30 +40,44 @@ namespace LumaLens.Tests
         [Fact]
         public void TerrainCanRaiseTheViewWithoutCrossingTheNativePole()
         {
-            Assert.Equal(30f, CameraMath.GuardTerrainPitch(-48f, 30f));
-            Assert.Equal(47f, CameraMath.GuardTerrainPitch(-48f, 50f));
-            Assert.Equal(-44f, CameraMath.GuardTerrainPitch(45f, -60f));
+            Assert.Equal(30f, CameraMath.GuardOrbitPitch(-48f, 30f));
+            Assert.Equal(47f, CameraMath.GuardOrbitPitch(-48f, 50f));
+            Assert.Equal(-44f, CameraMath.GuardOrbitPitch(45f, -60f));
             Assert.Equal(85f, CameraMath.ViewingAngle(-48f, 43f));
         }
 
         [Fact]
         public void PitchLimitsGuardInversionAndNonfiniteValues()
         {
-            var settings = new PitchSettings(85, -30, float.NaN);
+            var settings = new PitchSettings(85, -30);
             Assert.Equal(0, settings.Low);
             Assert.Equal(85, settings.High);
             Assert.Equal(-10, settings.Limit(float.PositiveInfinity, -10, true));
             Assert.Equal(30, settings.Limit(float.NaN, 30, false));
-            Assert.Equal(1, settings.Correction);
+        }
+
+        [Theory]
+        [InlineData(30f)]
+        [InlineData(-153.62f)]
+        public void CapturedTracedPitchHasNoGameplayAuthority(float traced)
+        {
+            const float baseAngle = -48f;
+            const float manual = -37f;
+            var native = System.Math.Max(manual, traced);
+            Assert.Equal(5f, CameraMath.ViewingAngle(baseAngle, CameraMath.GameplayPitch(native, baseAngle, manual, true)));
+            Assert.Equal(native, CameraMath.GameplayPitch(native, baseAngle, manual, false));
         }
 
         [Fact]
-        public void TerrainStrengthOnlyReducesTheUpwardCorrection()
+        public void ClearanceRetractsImmediatelyAndRecoversWithoutChangingDesiredZoom()
         {
-            Assert.Equal(-5f, new PitchSettings(5, 82, 1).WithTerrain(-35, -5));
-            Assert.Equal(-20f, new PitchSettings(5, 82, 0.5f).WithTerrain(-35, -5));
-            Assert.Equal(-35f, new PitchSettings(5, 82, 0).WithTerrain(-35, -5));
-            Assert.Equal(20f, new PitchSettings(5, 82, 0.3f).WithTerrain(20, -5));
+            const float desired = 8f;
+            var againstWall = CameraMath.RecoverDistance(desired, 0.25f, 7f, 0.016f, 0.25f);
+            Assert.Equal(0.25f, againstWall);
+            var clearing = CameraMath.RecoverDistance(desired, desired, againstWall, 0.016f, 0.25f);
+            Assert.InRange(clearing, 0.3f, desired - 0.1f);
+            Assert.Equal(desired, CameraMath.RecoverDistance(desired, desired, clearing, 1f, 0.25f));
+            Assert.Equal(2f, CameraMath.RecoverDistance(2f, desired, clearing + 3f, 0.016f, 0.25f));
         }
 
         [Fact]

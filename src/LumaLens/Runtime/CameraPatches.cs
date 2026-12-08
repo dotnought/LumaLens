@@ -47,10 +47,11 @@ namespace LumaLens.Runtime
             };
 
             bool zoom = inputAvailable && candidates[0] != null;
-            bool pitch = _camera.CanExpandPitch && candidates[0]?.Terrain == true &&
-                candidates[2]?.Min == true && candidates[2]?.Max == true;
-            if (_camera.CanExpandPitch && candidates[0]?.Terrain != true)
-                _log.LogWarning("The native base-plus-max orbit calculation could not be verified. Expanded pitch is inactive.");
+            var authority = _camera.CanReadNativePitch && candidates[0]?.Terrain == true &&
+                candidates[0]?.SkipTerrain == true && candidates[1]?.SkipTerrain == true;
+            bool pitch = authority && _camera.CanExpandPitch && candidates[2]?.Min == true && candidates[2]?.Max == true;
+            if (!authority)
+                _log.LogWarning("Could not verify both native terrain update paths and the orbit calculation. Player pitch authority and expanded pitch are inactive.");
             if (candidates[2] is Rewrite control && (!control.Min || !control.Max))
                 _log.LogWarning($"DoControl pitch reads validated: m_minPitch={control.Min}, m_maxPitch={control.Max}.");
 
@@ -72,8 +73,9 @@ namespace LumaLens.Runtime
                 plan.Distance &= zoom;
                 plan.Min &= pitch;
                 plan.Max &= pitch;
-                plan.Terrain &= pitch;
-                plan.OrbitPitch &= pitch;
+                plan.Terrain &= authority;
+                plan.SkipTerrain &= authority;
+                plan.OrbitPitch &= authority;
                 plan.OrbitYaw &= _camera.CanRestoreYaw;
                 if (plan.Anchor == Anchor.None && !plan.Rewrites)
                     continue;
@@ -123,7 +125,7 @@ namespace LumaLens.Runtime
                         (candidates[2]?.Method == helper) || helper.Name == "SnapToTarget" || helper.Name == "SetFollow")
                         continue;
 
-                    PatchOrbitHelper(helper, pitch);
+                    PatchOrbitHelper(helper, authority);
                 }
             }
 
@@ -136,15 +138,19 @@ namespace LumaLens.Runtime
             }
 
             _runtime.ZoomPatched = updateHook && distanceHooks.Count > 0;
-            _runtime.PitchPatched = updateHook && candidates[2]?.Installed == true && pitch;
-            _runtime.TerrainPatched = _runtime.PitchPatched && candidates[0]?.Terrain == true;
+            _runtime.TerrainPatched = authority && updateHook && candidates[1]?.Installed == true;
+            _runtime.PitchPatched = _runtime.TerrainPatched && candidates[2]?.Installed == true && pitch;
+            _runtime.ObstructionPatched = _runtime.TerrainPatched && candidates[0]?.Placement == true;
             _log.LogInfo($"Camera continuity orbit reads: pitch={_runtime.ContinuityPitch}, yaw={_runtime.ContinuityYaw}.");
 #if LUMALENS_DEV
             ReportNativeWriters();
 #endif
             _log.LogInfo($"Zoom: {(_runtime.ZoomPatched ? string.Join(", ", distanceHooks) : "inactive; native distance read or paired input unavailable")}. " +
                 $"Pitch: {(_runtime.PitchPatched ? "native DoControl bounds extended" : "inactive; validated native bounds unavailable")}. " +
-                $"Terrain pitch strength: {(_runtime.TerrainPatched ? "available" : "native correction only")}.");
+                $"Gameplay terrain: {(_runtime.TerrainPatched ? "manual pitch; native accumulator suspended" : "native correction")}. " +
+                $"Distance obstruction hook: {(_runtime.ObstructionPatched ? "verified before native culling" : "unavailable")}.");
+            if (updateHook && !_runtime.ObstructionPatched)
+                _log.LogWarning("Could not verify gameplay pose placement and terrain ownership. Distance obstruction avoidance is inactive.");
 
             if (!updateHook)
             {
@@ -187,12 +193,16 @@ namespace LumaLens.Runtime
             try
             {
                 var original = PatchProcessor.GetOriginalInstructions(method);
+                var manualClamp = name == "DoControl" && ManualClampIndex(original) >= 0;
                 var plan = new Rewrite(method, anchor, original)
                 {
                     Distance = HasRead(original, _camera.Distance) && !HasWriteOrAddress(original, _camera.Distance),
-                    Min = HasRead(original, _camera.MinPitch) && !HasWriteOrAddress(original, _camera.MinPitch),
-                    Max = HasRead(original, _camera.MaxPitch) && !HasWriteOrAddress(original, _camera.MaxPitch),
-                    Terrain = anchor == Anchor.Update && TerrainIndex(original, _camera) >= 0
+                    Min = manualClamp,
+                    Max = manualClamp,
+                    Terrain = anchor == Anchor.Update && TerrainIndex(original, _camera) >= 0,
+                    SkipTerrain = anchor == Anchor.Update ? TerrainJoin(original) >= 0 :
+                        name == "FixedUpdate" && FixedTerrainSite(original),
+                    Placement = anchor == Anchor.Update && PlacementIndex(original) >= 0
                 };
 
                 if (name != "DoControl")
@@ -370,6 +380,10 @@ namespace LumaLens.Runtime
             var original = new List<CodeInstruction>(instructions);
             var result = new List<CodeInstruction>(original.Count);
             var terrain = plan.Terrain ? TerrainIndex(original, patch._camera) : -1;
+            var clamp = plan.Min || plan.Max ? patch.ManualClampIndex(original) : -1;
+            var skipJoin = plan.SkipTerrain && plan.Anchor == Anchor.Update ? patch.TerrainJoin(original) : -1;
+            var fixedGate = plan.SkipTerrain && plan.Anchor != Anchor.Update && patch.FixedTerrainSite(original);
+            var placement = plan.Placement ? PlacementIndex(original) : -1;
             var distanceReads = 0;
             var lowerReads = 0;
             var upperReads = 0;
@@ -377,6 +391,25 @@ namespace LumaLens.Runtime
             for (var index = 0; index < original.Count; index++)
             {
                 var instruction = original[index];
+                if (index == 0 && skipJoin >= 0)
+                {
+                    result.Add(MoveMetadata(instruction, new CodeInstruction(OpCodes.Ldarg_0)));
+                    result.Add(new CodeInstruction(OpCodes.Call, GetHook(nameof(OwnsGameplayOrbit))));
+                    result.Add(new CodeInstruction(OpCodes.Brtrue, original[skipJoin - 5].operand));
+                }
+                if (index == 1 && fixedGate)
+                {
+                    result.Add(instruction);
+                    result.Add(new CodeInstruction(OpCodes.Ldarg_0));
+                    result.Add(new CodeInstruction(OpCodes.Call, GetHook(nameof(AllowNativeTrace))));
+                    continue;
+                }
+                if (index == placement)
+                {
+                    result.Add(MoveMetadata(instruction, new CodeInstruction(OpCodes.Ldarg_0)));
+                    result.Add(new CodeInstruction(OpCodes.Call, GetHook(nameof(PlaceCamera))));
+                    continue;
+                }
                 if (index == terrain)
                 {
                     result.Add(instruction);
@@ -392,8 +425,7 @@ namespace LumaLens.Runtime
                     result.Add(new CodeInstruction(OpCodes.Call, GetHook(nameof(Distance))));
                     distanceReads++;
                 }
-                else if ((plan.Min && SafeRead(original, index, patch._camera.MinPitch)) ||
-                    (plan.Max && SafeRead(original, index, patch._camera.MaxPitch)))
+                else if (clamp >= 0 && ((plan.Min && index == clamp - 4) || (plan.Max && index == clamp - 2)))
                 {
                     var lower = Equals(instruction.operand, patch._camera.MinPitch);
                     result.Add(MoveMetadata(instruction, new CodeInstruction(OpCodes.Dup)));
@@ -409,7 +441,8 @@ namespace LumaLens.Runtime
             }
 
             if ((plan.Distance && distanceReads == 0) || (plan.Min && lowerReads == 0) ||
-                (plan.Max && upperReads == 0) || (plan.Terrain && terrain < 0))
+                (plan.Max && upperReads == 0) || (plan.Terrain && terrain < 0) ||
+                (plan.SkipTerrain && skipJoin < 0 && !fixedGate) || (plan.Placement && placement < 0))
                 throw new InvalidOperationException("A validated camera instruction was changed by another transpiler.");
 
             return plan.OrbitPitch || plan.OrbitYaw
@@ -453,6 +486,86 @@ namespace LumaLens.Runtime
 
             return false;
         }
+
+        private int ManualClampIndex(List<CodeInstruction> code)
+        {
+            for (var i = 8; i < code.Count; i++)
+                if (Store(code[i], _camera.ManualPitch) && SafeRead(code, i - 6, _camera.ManualPitch) &&
+                    SafeRead(code, i - 4, _camera.MinPitch) && SafeRead(code, i - 2, _camera.MaxPitch) &&
+                    IsCall(code[i - 1], "Unity.Mathematics.math", "clamp"))
+                    return i;
+            return -1;
+        }
+
+        private int TerrainJoin(List<CodeInstruction> code)
+        {
+            if (code.Count < 10 || !SafeRead(code, 1, _camera.HeightCorrection) ||
+                (code[2].opcode != OpCodes.Brfalse && code[2].opcode != OpCodes.Brfalse_S) ||
+                !(code[2].operand is Label fallback))
+                return -1;
+
+            var start = code.FindIndex(3, instruction => instruction.labels.Contains(fallback));
+            if (start < 9 || start + 4 >= code.Count ||
+                (code[start - 1].opcode != OpCodes.Br && code[start - 1].opcode != OpCodes.Br_S) ||
+                !(code[start - 1].operand is Label join) || !code[start + 4].labels.Contains(join) ||
+                code[start].opcode != OpCodes.Ldarg_0 || !SafeRead(code, start + 2, _camera.MinPitch) ||
+                !Store(code[start + 3], _camera.TracedPitch) || !Store(code[start - 2], _camera.TracedPitch) ||
+                !IsCall(code[start - 3], "UnityEngine.Mathf", "Min") ||
+                !SafeRead(code, start - 4, _camera.MaxVisibilityShift))
+                return -1;
+
+            var tracedWrites = 0;
+            var smoothWrites = 0;
+            for (var i = 3; i < start - 1; i++)
+            {
+                var instruction = code[i];
+                if (instruction.blocks.Count > 0 || instruction.opcode.FlowControl == FlowControl.Branch ||
+                    instruction.opcode.FlowControl == FlowControl.Cond_Branch)
+                    return -1;
+                if (Store(instruction, _camera.TracedPitch))
+                    tracedWrites++;
+                else if (Store(instruction, _camera.SmoothedVisibilityShift))
+                    smoothWrites++;
+                else if (instruction.opcode == OpCodes.Stfld)
+                    return -1;
+            }
+            return tracedWrites == 2 && smoothWrites == 1 ? start + 4 : -1;
+        }
+
+        private bool FixedTerrainSite(List<CodeInstruction> code) =>
+            code.Count == 8 && SafeRead(code, 1, _camera.HeightCorrection) &&
+            (code[2].opcode == OpCodes.Brfalse || code[2].opcode == OpCodes.Brfalse_S) &&
+            code[2].operand is Label end && code[7].labels.Contains(end) &&
+            code[3].opcode == OpCodes.Ldarg_0 && code[4].opcode == OpCodes.Ldarg_0 &&
+            IsCall(code[5], _camera.Type.FullName!, "TraceCameraCollision") &&
+            Store(code[6], _camera.VisibilityShift) && code[7].opcode == OpCodes.Ret;
+
+        private static int PlacementIndex(List<CodeInstruction> code)
+        {
+            for (var i = 1; i + 8 < code.Count; i++)
+            {
+                if (!IsCall(code[i], "UnityEngine.Transform", "LookAt") ||
+                    code[i].operand is not MethodInfo method || method.GetParameters().Length != 2 ||
+                    method.GetParameters()[0].ParameterType != typeof(Vector3) ||
+                    method.GetParameters()[1].ParameterType != typeof(Vector3) ||
+                    !IsCall(code[i - 1], "UnityEngine.Vector3", "get_up"))
+                    continue;
+                var position = code.FindLastIndex(i - 1, Math.Min(i, 24),
+                    instruction => IsCall(instruction, "UnityEngine.Transform", "set_position"));
+                var culling = code.FindIndex(i + 1, 8,
+                    instruction => IsCall(instruction, "CustomInstancingManager", "SetCameraCullingData"));
+                if (position >= 0 && culling >= 0)
+                    return i;
+            }
+            return -1;
+        }
+
+        private static bool IsCall(CodeInstruction instruction, string owner, string name) =>
+            (instruction.opcode == OpCodes.Call || instruction.opcode == OpCodes.Callvirt) &&
+            instruction.operand is MethodInfo method && method.DeclaringType?.FullName == owner && method.Name == name;
+
+        private static bool Store(CodeInstruction instruction, FieldInfo? field) =>
+            field != null && instruction.opcode == OpCodes.Stfld && Equals(instruction.operand, field);
 
         private static int TerrainIndex(List<CodeInstruction> code, GameCamera camera)
         {
@@ -520,6 +633,16 @@ namespace LumaLens.Runtime
         private static float EffectiveTerrainPitch(float native, object camera) =>
             _instance?._runtime.EffectiveTerrainPitch(native, camera) ?? native;
 
+        private static bool OwnsGameplayOrbit(object camera) => _instance?._runtime.OwnsGameplayOrbit(camera) == true;
+
+        private static bool AllowNativeTrace(bool native, object camera) => native && !OwnsGameplayOrbit(camera);
+
+        private static void PlaceCamera(Transform transform, Vector3 pivot, Vector3 up, object camera)
+        {
+            transform.LookAt(pivot, up);
+            _instance?._runtime.ResolveObstruction(camera, transform, pivot);
+        }
+
         private enum Anchor { None, Update, Other }
 
         private sealed class Rewrite
@@ -537,11 +660,13 @@ namespace LumaLens.Runtime
             internal bool Min { get; set; }
             internal bool Max { get; set; }
             internal bool Terrain { get; set; }
+            internal bool SkipTerrain { get; set; }
+            internal bool Placement { get; set; }
             internal bool Installed { get; set; }
             internal List<CodeInstruction> Original { get; }
             internal bool OrbitPitch { get; set; }
             internal bool OrbitYaw { get; set; }
-            internal bool Rewrites => Distance || Min || Max || Terrain || OrbitPitch || OrbitYaw;
+            internal bool Rewrites => Distance || Min || Max || Terrain || SkipTerrain || Placement || OrbitPitch || OrbitYaw;
         }
     }
 }

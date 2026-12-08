@@ -140,14 +140,20 @@ namespace LumaLens.Core
             Projected = use == ViewUse.Hold ? destination : (CameraPerspective?)null;
         }
 
-        internal void ResumeActivity(float zoom, ViewUse use = ViewUse.Gameplay)
+        internal void ResumeActivity(float zoom, ViewUse use = ViewUse.Gameplay, float currentDistance = float.NaN)
         {
             Use = use;
             _scripted = false;
             _restorePitch = true;
             _from = null;
-            Projected = _saved?.WithZoom(zoom);
-            RestoreDistance = _saved?.Distance ?? float.NaN;
+            var canUseCurrent = CameraMath.Finite(currentDistance) && currentDistance > 0f;
+            Projected = _saved is CameraPerspective saved
+                ? new CameraPerspective(saved.Pitch, saved.Yaw, canUseCurrent ? currentDistance : saved.Distance, saved.Elevation).WithZoom(zoom)
+                : (CameraPerspective?)null;
+
+            // Restore the zoom multiplier without overwriting the activity's live
+            // level baseline with a distance saved before the takeover.
+            RestoreDistance = canUseCurrent ? float.NaN : _saved?.Distance ?? float.NaN;
             Reapply = use == ViewUse.Gameplay && Projected.HasValue;
         }
 

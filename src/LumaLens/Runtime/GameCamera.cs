@@ -105,6 +105,10 @@ namespace LumaLens.Runtime
                 _unityCamera = MemberAccess.Read<Camera>(unityCamera);
 
             Distance = MemberAccess.Field(camera, "m_distance", typeof(float));
+            HeightCorrection = MemberAccess.Field(camera, "heightCorrection", typeof(bool));
+            VisibilityShift = MemberAccess.Field(camera, "m_visibilityShift", typeof(float));
+            SmoothedVisibilityShift = MemberAccess.Field(camera, "m_visibilityShiftSmooth", typeof(float));
+            MaxVisibilityShift = MemberAccess.Field(camera, "m_maxVisibilityShift", typeof(float));
             if (MemberAccess.Field(camera, "heightCorrectionLayerMask", typeof(LayerMask)) is FieldInfo mask)
                 _collisionMask = MemberAccess.Read<LayerMask>(mask);
             MinPitch = MemberAccess.Field(camera, "m_minPitch", typeof(float));
@@ -141,6 +145,10 @@ namespace LumaLens.Runtime
 
         internal Type Type { get; }
         internal FieldInfo? Distance { get; }
+        internal FieldInfo? HeightCorrection { get; }
+        internal FieldInfo? VisibilityShift { get; }
+        internal FieldInfo? SmoothedVisibilityShift { get; }
+        internal FieldInfo? MaxVisibilityShift { get; }
         internal FieldInfo? MinPitch { get; }
         internal FieldInfo? MaxPitch { get; }
         internal FieldInfo? BasePitch { get; }
@@ -333,6 +341,8 @@ namespace LumaLens.Runtime
             return mask != 0 ? mask : Physics.DefaultRaycastLayers;
         }
 
+        internal float NativeDistance(object camera) => _readDistance?.Invoke(camera) ?? float.NaN;
+
         internal float BaseAngle(object camera) => _baseAngle!(camera);
         internal float Pitch(object camera) => _readPitch!(camera);
         internal float Traced(object camera) => _readTraced!(camera);
@@ -363,16 +373,27 @@ namespace LumaLens.Runtime
                 yaw ? _readYaw?.Invoke(camera) ?? float.NaN : float.NaN,
                 zoom ? _readDistance?.Invoke(camera) ?? float.NaN : float.NaN, elevation);
 
-        internal void ReapplyOrbit(object camera, CameraPerspective view, bool pitch, bool yaw, float nativeDistance, PitchSettings settings)
+        internal void ReapplyOrbit(object camera, CameraPerspective view, bool pitch, bool yaw, float nativeDistance, PitchSettings settings, bool expanded)
         {
             if (pitch && _baseAngle != null && _writePitch != null &&
                 CameraMath.Finite(view.Pitch) && CameraMath.Finite(BaseAngle(camera)))
-                _writePitch(camera, CameraMath.RelativeAngle(
-                    (float)CameraMath.Clamp(view.Pitch, settings.Low, settings.High), BaseAngle(camera), Pitch(camera)));
+            {
+                var angle = expanded ? (float)CameraMath.Clamp(view.Pitch, settings.Low, settings.High) : view.Pitch;
+                var relative = CameraMath.RelativeAngle(angle, BaseAngle(camera), Pitch(camera));
+                _writePitch(camera, expanded ? relative : NativePitchLimit(camera, relative));
+            }
             if (yaw && CameraMath.Finite(view.Yaw))
                 _writeYaw?.Invoke(camera, view.Yaw);
             if (CameraMath.Finite(nativeDistance) && nativeDistance > 0f)
                 _writeDistance?.Invoke(camera, nativeDistance);
+        }
+
+        internal float NativePitchLimit(object camera, float relative)
+        {
+            var min = _readMin?.Invoke(camera) ?? float.NaN;
+            var max = _readMax?.Invoke(camera) ?? float.NaN;
+            return CameraMath.Finite(min) && CameraMath.Finite(max) && min <= max
+                ? (float)CameraMath.Clamp(relative, min, max) : relative;
         }
 
         internal bool LeaveExpandedPitch(object camera, float manual, float traced)
@@ -385,8 +406,8 @@ namespace LumaLens.Runtime
             // Keep values written by a native script. For values inherited from
             // local gameplay, prefer the native limits on the same orbit branch.
             var angle = BaseAngle(camera);
-            var nativeManual = (float)CameraMath.Clamp(CameraMath.GuardTerrainPitch(angle, manual), min, max);
-            var nativeTraced = (float)CameraMath.Clamp(CameraMath.GuardTerrainPitch(angle, traced), min, max);
+            var nativeManual = (float)CameraMath.Clamp(CameraMath.GuardOrbitPitch(angle, manual), min, max);
+            var nativeTraced = (float)CameraMath.Clamp(CameraMath.GuardOrbitPitch(angle, traced), min, max);
             var restored = false;
             if (CameraMath.Finite(manual) && _readPitch!(camera) == manual && nativeManual != manual)
             {

@@ -10,7 +10,7 @@ namespace LumaLens.Runtime
 {
     internal enum CameraHook
     {
-        Update, FixedUpdate, Control, Trace, Finalize, Distance, Pitch, Yaw, PitchLimit, Terrain, Origin, Render, RenderEnd, Sample
+        Update, FixedUpdate, Control, Trace, Finalize, Distance, Pitch, Yaw, PitchLimit, Terrain, Origin, Render, RenderEnd, Sample, Clearance
     }
 
     internal sealed class CameraDiagnostics

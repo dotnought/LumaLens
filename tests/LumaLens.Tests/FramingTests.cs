@@ -20,18 +20,6 @@ namespace LumaLens.Tests
             Assert.Equal(expected, Default.Elevation(angle, null), 5);
         }
 
-        [Fact]
-        public void DiagnosticPitchIncludesTheConfiguredTerrainCorrection()
-        {
-            var nativeAngle = FramingSettings.ReconstructedPitch(45f, -37f, -10f, 1f);
-            var halfCorrection = FramingSettings.ReconstructedPitch(45f, -37f, -10f, 0.5f);
-            var manualAngle = FramingSettings.ReconstructedPitch(45f, -37f, -10f, 0f);
-
-            Assert.Equal(35f, nativeAngle);
-            Assert.Equal(21.5f, halfCorrection);
-            Assert.Equal(8f, manualAngle);
-        }
-
         [Theory]
         [InlineData(0f, 0f, 1f, 0f, 0.9f)]
         [InlineData(-1f, 0f, 0f, 0f, 0.9f)]
@@ -52,12 +40,12 @@ namespace LumaLens.Tests
         [Fact]
         public void StaleNativePitchCanDisagreeWithThePoseIncludingTerrainCorrection()
         {
-            var staleShallow = FramingSettings.ReconstructedPitch(45f, -40f, -40f, 1f);
+            var staleShallow = 45f + System.Math.Max(-40f, -40f);
             var steepPose = FramingSettings.ViewingAngle(0f, -0.8660254f, 0.5f);
             Assert.Equal(5f, staleShallow);
             Assert.Equal(0f, Default.Elevation(steepPose, null));
 
-            var staleSteep = FramingSettings.ReconstructedPitch(45f, -40f, 30f, 1f);
+            var staleSteep = 45f + System.Math.Max(-40f, 30f);
             var levelPose = FramingSettings.ViewingAngle(0f, 0f, 1f);
             Assert.Equal(75f, staleSteep);
             Assert.Equal(0.9f, Default.Elevation(levelPose, null));

@@ -2,6 +2,28 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.8
+
+### What's New
+
+- Keep the selected pitch during ordinary gameplay and interaction holds on the corrected native orbit. Suspend the game's top-down pitch accumulator and its terrain trace during those scopes.
+- Shorten the camera distance along the current view when solid geometry is in the way. Account for the actual near-plane dimensions, including ultrawide aspect ratios, and recover smoothly toward the selected zoom when the path clears.
+- Apply distance clearance after native tracking and orientation smoothing and before native frustum culling. Keep the player's selected zoom and torso framing independent of temporary clearance.
+- Return terrain, native input, and tracking to the game during fishing, placement, and scripted cameras. Restore the saved gameplay orbit and use the live level distance when resuming an activity.
+- Extend Development captures with the obstruction mask, collision classification, hit distance, and desired and effective camera positions and distances.
+
+### Configuration
+
+**Camera** adds `DynamicObstructionAvoidance` (on by default) and `DistanceRecoveryDuration` (0.25 seconds by default). The legacy `TerrainPitchStrength` entry has no effect and is hidden from F1. Disabling distance avoidance keeps gameplay pitch player-controlled.
+
+### Compatibility
+
+The supplied game files match the Windows Steam Luma Island 1.2.1.27737 session (Unity 2022.3.62f2). Both build flavors target BepInEx 5.4.23.6 and retain existing camera and zoom preferences.
+
+### Known Issues
+
+Fishing, building placement, tight-space camera clearance, and control feel are pending live gameplay validation. Clearance uses the game's verified `Default` and `Terrain` wall layers. Actor and player colliders are ignored, and explicitly marked matching see-through meshes can fade through the native renderer. Combined colliders and scenery without a verified fade marker are treated as solid. If the pivot is embedded in complex geometry and a clear path cannot be established, the camera retracts as close as possible. v1.0.5 remains the gameplay-confirmed stable release.
+
 ## 1.0.7
 
 ### What's New
@@ -18,7 +40,7 @@ The inspected AzureValley module matches the incident session for Windows Steam 
 
 ### Known Issues
 
-The native mathematics were inspected directly. In-game validation of fishing, building placement, vertical controls, and terrain on the new build is pending. Native visibility correction can still make the rendered view steeper than the selected manual pitch. If a handoff cannot find a clear blend path, it returns to the game’s camera pose after a short recovery window. v1.0.5 remains the latest stable release.
+Gameplay testing confirmed that native terrain correction can repeatedly force a selected 5° third-person view toward 72° in ordinary play. The traced value can also drift far below the native manual bounds while the trace advances without look input. v1.0.8 addresses these issues experimentally. v1.0.5 remains the gameplay-confirmed stable release.
 
 ## 1.0.6
 

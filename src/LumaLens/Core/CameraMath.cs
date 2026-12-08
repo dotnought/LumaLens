@@ -32,13 +32,27 @@ namespace LumaLens.Core
             return 90f + (UsesNegativeOrbit(baseAngle) ? combined : -combined);
         }
 
-        internal static float GuardTerrainPitch(float baseAngle, float relative)
+        internal static float GuardOrbitPitch(float baseAngle, float relative)
         {
             if (!Finite(baseAngle) || !Finite(relative))
                 return relative;
             var negative = UsesNegativeOrbit(baseAngle);
             var combined = Clamp(baseAngle + relative, negative ? -90f : 1f, negative ? -1f : 90f);
             return (float)combined - baseAngle;
+        }
+
+        internal static float GameplayPitch(float native, float baseAngle, float manual, bool gameplay) =>
+            gameplay && Finite(baseAngle) && Finite(manual) ? GuardOrbitPitch(baseAngle, manual) : native;
+
+        internal static float RecoverDistance(float desired, float clearance, float previous,
+            float seconds, float recoveryDuration)
+        {
+            var safe = Math.Min(desired, clearance);
+            if (!Finite(previous) || safe <= previous || recoveryDuration <= 0f)
+                return safe;
+
+            var blended = safe + (previous - safe) * (float)Math.Exp(-3d * Math.Max(0f, seconds) / recoveryDuration);
+            return safe - blended < 0.01f ? safe : blended;
         }
 
         internal static float RelativeAngle(float viewingAngle, float baseAngle, float vanillaLimit)
@@ -86,29 +100,18 @@ namespace LumaLens.Core
 
     internal readonly struct PitchSettings
     {
-        internal PitchSettings(float low, float high, float correction)
+        internal PitchSettings(float low, float high)
         {
             low = CameraMath.Setting(low, 5f, 0f, 85f);
             high = CameraMath.Setting(high, 82f, 0f, 85f);
             Low = Math.Min(low, high);
             High = Math.Max(low, high);
-            Correction = CameraMath.Setting(correction, 1f, 0f, 1f);
         }
 
         internal float Low { get; }
         internal float High { get; }
-        internal float Correction { get; }
 
         internal float Limit(float baseAngle, float vanillaLimit, bool lower) =>
             CameraMath.RelativeAngle(lower == CameraMath.UsesNegativeOrbit(baseAngle) ? Low : High, baseAngle, vanillaLimit);
-
-        internal float WithTerrain(float manual, float traced)
-        {
-            var native = Math.Max(manual, traced);
-            if (Correction == 1f || !CameraMath.Finite(manual) || !CameraMath.Finite(native))
-                return native;
-
-            return manual + (native - manual) * Correction;
-        }
     }
 }
