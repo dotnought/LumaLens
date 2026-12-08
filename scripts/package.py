@@ -8,11 +8,14 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
+from release_notes import package_guide
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "src" / "LumaLens"
 PROJECT = ET.parse(PLUGIN / "LumaLens.csproj")
 VERSION = PROJECT.findtext("PropertyGroup/Version")
 FRAMEWORK = PROJECT.findtext("PropertyGroup/TargetFramework")
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--configuration", choices=("Release", "Development"), default="Release")
@@ -31,7 +34,7 @@ def main():
         parser.error(f"{dll} does not match the requested {options.configuration} build.")
     payload = {
         "BepInEx/plugins/LumaLens/LumaLens.dll": binary,
-        "README.txt": (ROOT / "README.txt").read_bytes(),
+        "README.txt": package_guide(f"v{VERSION}", development).encode("utf-8"),
         "LICENSE": (ROOT / "LICENSE").read_bytes(),
     }
 

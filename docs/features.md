@@ -1,0 +1,5 @@
+- Tap or hold to zoom smoothly, with adjustable speed, range, and remembered distance.
+- Use the game’s existing mouse and controller orbit controls to move between shallow angles and elevated views.
+- Keep your character’s torso in view at shallow angles with adaptive framing.
+- Keep your selected perspective through ordinary menus and interactions. Use the native camera for scripted views.
+- Rebind zoom buttons and adjust camera behavior with ConfigurationManager or the configuration file.

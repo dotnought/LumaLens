@@ -5,3 +5,5 @@
 TestResults/
 dist/
 *.user
+
+__pycache__/
