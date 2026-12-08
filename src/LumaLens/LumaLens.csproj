@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
-    <Version>1.0.10</Version>
+    <Version>1.0.11</Version>
     <Configurations>Debug;Release;Development</Configurations>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>

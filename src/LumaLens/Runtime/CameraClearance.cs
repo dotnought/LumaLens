@@ -9,13 +9,9 @@ namespace LumaLens.Runtime
         private const float MinimumDistance = 0.02f;
         private const float PlaneHalfDepth = 0.006f;
         private const float ContactSkin = 0.006f;
-        private const float EyeDepartureProbe = 0.024f;
-        private const float PlaneDepartureLimit = 0.60f;
-        private readonly RaycastHit[] _hits = new RaycastHit[32];
-        private readonly Collider[] _overlaps = new Collider[32];
-        private readonly Collider[] _departures = new Collider[32];
-        private readonly float[] _departureDistances = new float[32];
-        private BoxCollider? _penetrationBox;
+        private const int MaximumQueryResults = 256;
+        private RaycastHit[] _hits = new RaycastHit[32];
+        private Collider[] _overlaps = new Collider[32];
         private readonly Vector3[] _corners = new Vector3[4];
         private readonly Classification[] _classified = new Classification[128];
         private readonly Classification[] _transitionClassified = new Classification[64];
@@ -37,13 +33,6 @@ namespace LumaLens.Runtime
             Reset();
             Array.Clear(_classified, 0, _classified.Length);
             Array.Clear(_transitionClassified, 0, _transitionClassified.Length);
-            Array.Clear(_departures, 0, _departures.Length);
-        }
-
-        internal void Dispose()
-        {
-            if (_penetrationBox != null)
-                UnityEngine.Object.Destroy(_penetrationBox.gameObject);
         }
 
         internal float Resolve(Camera camera, Vector3 pivot, Vector3 backward, float desired, Transform? player,
@@ -63,276 +52,205 @@ namespace LumaLens.Runtime
                 min = Vector3.Min(min, _corners[i]);
                 max = Vector3.Max(max, _corners[i]);
             }
-            // The near plane is ahead of the eye. Sweep its actual rectangle from
-            // the focus plane, keeping its lateral projection shift.
             var localCenter = (min + max) * 0.5f;
             var near = localCenter.z;
-            var start = Mathf.Min(near, desired);
             var extent = (max - min) * 0.5f;
             extent.z += PlaneHalfDepth;
-            var center = pivot + rotation * localCenter + backward * start;
-            var contact = default(RaycastHit);
-            var contactDistance = float.NaN;
-            var probeStart = center;
-            var probeLength = 0f;
-            var reason = "clear";
-            Collider? eyeOverlap = null;
-            Collider? planeOverlap = null;
-            var ignoredCollider = (Collider?)null;
-            var ignored = Blocker.None;
-            var recoveryFloor = 0f;
-            var departureLength = 0f;
+            var query = new OrbitQuery(this, pivot, backward, rotation * localCenter, extent, rotation, player, target);
+            var minimum = Mathf.Min(near, desired);
+            var visibility = query.Visibility(desired);
+            var result = OrbitClearance.Solve(ref query, minimum, desired, visibility);
+            var safe = result.Distance;
 
-            var clearance = desired;
-            var eyeCount = Physics.OverlapSphereNonAlloc(pivot, ContactSkin, _overlaps, Mask, QueryTriggerInteraction.Ignore);
-            if (eyeCount == _overlaps.Length)
-            {
-                reason = "eye origin buffer full";
-                clearance = MinimumDistance;
-            }
-            else
-            {
-                for (var i = 0; i < eyeCount; i++)
-                {
-                    var collider = _overlaps[i];
-                    if (Classify(collider, player, target) != Blocker.Solid)
-                        continue;
-                    eyeOverlap = collider;
-                    var surface = collider.Raycast(new Ray(pivot + backward * EyeDepartureProbe, -backward),
-                        out var hit, EyeDepartureProbe + ContactSkin);
-                    // A ray originating inside a collider will not report its exit.
-                    // Only accept the reverse hit when it describes a nearby,
-                    // outward-facing surface of this same collider.
-                    if (!surface || hit.distance < EyeDepartureProbe - ContactSkin ||
-                        Vector3.Dot(hit.normal, backward) <= 0.001f)
-                    {
-                        if (surface)
-                            contact = hit;
-                        reason = "eye initial overlap has no outward surface";
-                        clearance = MinimumDistance;
-                        break;
-                    }
-                }
-            }
-
-            if (reason == "clear")
-                clearance = Trace(pivot, backward, desired, default, rotation, player, target,
-                    0f, ref contact, ref contactDistance, ref ignored, ref ignoredCollider, ref reason);
-
-            if (clearance >= start)
-            {
-                var exit = InitialExit(center, extent, rotation, backward, clearance - start,
-                    player, target, out planeOverlap, out var failure, out var departureHit, out departureLength);
-                if (exit < 0f)
-                {
-                    clearance = Mathf.Min(clearance, Mathf.Max(MinimumDistance, start - ContactSkin));
-                    reason = failure;
-                    contact = departureHit;
-                    contactDistance = float.NaN; // A rejected reverse probe is not an orbit distance.
-                }
-                else
-                {
-                    if (exit > 0f)
-                    {
-                        recoveryFloor = start + exit;
-                        if (reason == "clear")
-                            reason = "initial near-plane overlap exited";
-                    }
-                    probeStart = center + backward * exit;
-                    probeLength = clearance - start - exit;
-                    var travel = Trace(probeStart, backward, probeLength,
-                        extent, rotation, player, target, start + exit, ref contact, ref contactDistance,
-                        ref ignored, ref ignoredCollider, ref reason);
-                    clearance = Mathf.Min(clearance, start + exit + travel);
-                }
-            }
-
-            var effective = Mathf.Max(Mathf.Min(clearance, recoveryFloor),
-                CameraMath.RecoverDistance(desired, clearance, _distance, dt, recovery));
+            // Settling outward must start on the clear side of the interval. An
+            // old distance can otherwise leave the eye or near plane inside it.
+            var effective = CameraMath.RecoverDistance(desired, safe, _distance, dt, recovery);
+            if (!float.IsNaN(result.ClearStart))
+                effective = Mathf.Max(result.ClearStart, effective);
             _distance = effective < desired ? effective : float.NaN;
 #if LUMALENS_DEV
-            report = new ClearanceReport(reason, contact.collider ?? planeOverlap ?? eyeOverlap, contact.point, contact.normal,
-                contactDistance, ignored, ignoredCollider, Mask, desired, clearance, effective, center, probeStart, probeLength,
-                extent, rotation, near, effective < Mathf.Min(desired, clearance), eyeOverlap, planeOverlap, recoveryFloor,
-                departureLength);
+            var rayBound = result.Limit == OrbitLimit.Visibility ||
+                (visibility < desired && float.IsNaN(result.ClearStart));
+            var hit = rayBound ? query.VisibilityHit : query.SweepHit;
+            var collider = result.Limit == OrbitLimit.EndOverlap || result.Limit == OrbitLimit.NoClearPose
+                ? query.PoseBlocker : hit.collider;
+            var probeStart = float.IsNaN(result.ClearStart) ? minimum : result.ClearStart;
+            report = new ClearanceReport(result.Limit, collider,
+                hit.point, hit.normal, rayBound ? query.VisibilityContact : query.SweepContact,
+                query.Ignored, query.IgnoredCollider, Mask, desired, safe, effective,
+                pivot + query.NearOffset + backward * minimum, pivot + query.NearOffset + backward * probeStart,
+                float.IsNaN(result.ClearStart) ? 0f : Mathf.Max(0f, visibility - probeStart),
+                extent, rotation, near, effective < safe, query.InitialEye, query.InitialPlane, result.ClearStart,
+                visibility, query.VisibilityUnknown, query.PoseChecks, query.PoseBlocker);
 #endif
             return effective;
         }
 
-        private float Trace(Vector3 center, Vector3 direction, float length, Vector3 extent, Quaternion rotation,
-            Transform? player, Transform? target, float orbitOffset, ref RaycastHit contact, ref float contactDistance,
-            ref Blocker ignored, ref Collider? ignoredCollider, ref string reason)
+        private struct OrbitQuery : IOrbitCollision
         {
-            if (length <= 0f)
-                return 0f;
-            var eye = extent == Vector3.zero;
-            var count = eye ? Physics.RaycastNonAlloc(center, direction, _hits, length, Mask, QueryTriggerInteraction.Ignore) :
-                Physics.BoxCastNonAlloc(center, extent, direction, _hits, rotation, length, Mask, QueryTriggerInteraction.Ignore);
-            if (count == _hits.Length)
+            private readonly CameraClearance _owner;
+            private readonly Vector3 _pivot;
+            private readonly Vector3 _backward;
+            internal readonly Vector3 NearOffset;
+            private readonly Vector3 _extent;
+            private readonly Quaternion _rotation;
+            private readonly Transform? _player;
+            private readonly Transform? _target;
+
+#if LUMALENS_DEV
+            internal RaycastHit VisibilityHit;
+            internal RaycastHit SweepHit;
+            internal float VisibilityContact;
+            internal float SweepContact;
+            internal CameraClearance.Blocker Ignored;
+            internal Collider? IgnoredCollider;
+            internal Collider? InitialEye;
+            internal Collider? InitialPlane;
+            internal Collider? PoseBlocker;
+            internal int PoseChecks;
+            internal bool VisibilityUnknown;
+#endif
+
+            internal OrbitQuery(CameraClearance owner, Vector3 pivot, Vector3 backward, Vector3 nearOffset,
+                Vector3 extent, Quaternion rotation, Transform? player, Transform? target) : this()
             {
-                reason = eye ? "eye ray buffer full" : "near-plane cast buffer full";
-                return eye ? MinimumDistance : 0f;
+                _owner = owner;
+                _pivot = pivot;
+                _backward = backward;
+                NearOffset = nearOffset;
+                _extent = extent;
+                _rotation = rotation;
+                _player = player;
+                _target = target;
+#if LUMALENS_DEV
+                VisibilityContact = SweepContact = float.NaN;
+#endif
             }
 
-            var nearest = length;
-            for (var i = 0; i < count; i++)
+            internal float Visibility(float desired)
             {
-                var hit = _hits[i];
-                var kind = Classify(hit.collider, player, target);
-                if (kind != Blocker.Solid)
+                // Visibility is a point ray from the focus. Its first real hit
+                // bounds the search even if a clear camera pose exists beyond it.
+                var reach = Cast(_pivot, 0f, desired, QueryKind.Visibility, out var hit);
+#if LUMALENS_DEV
+                VisibilityUnknown = float.IsNaN(reach);
+                VisibilityHit = hit;
+                if (hit.collider != null)
+                    VisibilityContact = hit.distance;
+#endif
+                return float.IsNaN(reach) ? desired : reach;
+            }
+
+            public OrbitPose Pose(float distance)
+            {
+                var eye = _pivot + _backward * distance;
+                var eyes = Overlap(eye, false, out var eyeBlocker);
+                var plane = Overlap(eye + NearOffset, true, out var planeBlocker);
+#if LUMALENS_DEV
+                if (PoseChecks++ == 0)
+                    (InitialEye, InitialPlane) = (eyeBlocker, planeBlocker);
+                if (planeBlocker != null || eyeBlocker != null)
+                    PoseBlocker = planeBlocker ?? eyeBlocker;
+#endif
+                if (eyes == OrbitPose.Occupied || plane == OrbitPose.Occupied)
+                    return OrbitPose.Occupied;
+                return eyes == OrbitPose.Unknown || plane == OrbitPose.Unknown ? OrbitPose.Unknown : OrbitPose.Clear;
+            }
+
+            public float Sweep(float start, float end)
+            {
+                var eye = _pivot + _backward * start;
+                var near = Cast(eye + NearOffset, start, end, QueryKind.NearPlane, out var nearHit);
+                var body = Cast(eye, start, end, QueryKind.Eye, out var eyeHit);
+#if LUMALENS_DEV
+                SweepHit = near <= body ? nearHit : eyeHit;
+                if (SweepHit.collider != null)
+                    SweepContact = start + SweepHit.distance;
+#endif
+                return float.IsNaN(near) || float.IsNaN(body) ? float.NaN : Mathf.Min(near, body);
+            }
+
+            private OrbitPose Overlap(Vector3 center, bool plane, out Collider? blocker)
+            {
+                blocker = null;
+                while (true)
                 {
-                    ignored = kind;
-                    ignoredCollider = hit.collider;
-                    continue;
+                    var hits = _owner._overlaps;
+                    var count = plane
+                        ? Physics.OverlapBoxNonAlloc(center, _extent, hits, _rotation, _owner.Mask, QueryTriggerInteraction.Ignore)
+                        : Physics.OverlapSphereNonAlloc(center, ContactSkin, hits, _owner.Mask, QueryTriggerInteraction.Ignore);
+                    for (var i = 0; i < count; i++)
+                    {
+                        if (Solid(hits[i]))
+                        {
+                            blocker = hits[i];
+                            return OrbitPose.Occupied;
+                        }
+                    }
+                    if (count < hits.Length)
+                        return OrbitPose.Clear;
+                    if (hits.Length == MaximumQueryResults)
+                        return OrbitPose.Unknown;
+                    Array.Resize(ref _owner._overlaps, hits.Length * 2);
                 }
-                if (hit.distance >= nearest)
-                    continue;
-                nearest = hit.distance;
-                contact = hit;
-                contactDistance = orbitOffset + hit.distance;
-                reason = eye ? "solid on eye ray" : "solid at near plane";
             }
-            return nearest < length ? Mathf.Max(eye ? MinimumDistance : 0f, nearest - ContactSkin) : length;
-        }
 
-        private float InitialExit(Vector3 center, Vector3 extent, Quaternion rotation, Vector3 direction,
-            float available, Transform? player, Transform? target, out Collider? obstruction, out string failure,
-            out RaycastHit contact, out float departureLength)
-        {
-            obstruction = null;
-            contact = default;
-            departureLength = 0f;
-            failure = "near-plane origin buffer full";
-            var count = Physics.OverlapBoxNonAlloc(center, extent, _overlaps, rotation, Mask, QueryTriggerInteraction.Ignore);
-            if (count == _overlaps.Length)
-                return -1f;
-            var exit = 0f;
-            var departures = 0;
-            for (var i = 0; i < count; i++)
+            private float Cast(Vector3 center, float start, float end, QueryKind kind, out RaycastHit contact)
             {
-                var collider = _overlaps[i];
-                if (Classify(collider, player, target) != Blocker.Solid)
-                    continue;
-                obstruction = collider;
-                if (!TryDeparture(collider, center, extent, rotation, direction, out var distance))
+                contact = default;
+                var length = end - start;
+                if (length <= 0f)
+                    return end;
+                RaycastHit[] hits;
+                int count;
+                while (true)
                 {
-                    failure = "near-plane initial overlap has no outward separation";
-                    return -1f;
+                    hits = _owner._hits;
+                    count = kind switch
+                    {
+                        QueryKind.NearPlane => Physics.BoxCastNonAlloc(center, _extent, _backward, hits,
+                            _rotation, length, _owner.Mask, QueryTriggerInteraction.Ignore),
+                        QueryKind.Eye => Physics.SphereCastNonAlloc(center, ContactSkin, _backward, hits,
+                            length, _owner.Mask, QueryTriggerInteraction.Ignore),
+                        _ => Physics.RaycastNonAlloc(center, _backward, hits, length, _owner.Mask, QueryTriggerInteraction.Ignore)
+                    };
+                    if (count < hits.Length)
+                        break;
+                    if (hits.Length == MaximumQueryResults)
+                        return float.NaN;
+                    Array.Resize(ref _owner._hits, hits.Length * 2);
                 }
-
-                exit = Mathf.Max(exit, distance);
-                departureLength = exit;
-                _departures[departures] = collider;
-                _departureDistances[departures++] = distance;
-            }
-            if (departures == 0)
-                return 0f;
-
-            failure = "near-plane separating distance exceeds reachable path";
-            if (exit > Mathf.Min(available, PlaneDepartureLimit))
-                return -1f;
-
-            // Test the whole departure segment for forward contacts. Only
-            // zero-distance reports from the verified initial overlaps are allowed.
-            var hits = Physics.BoxCastNonAlloc(center, extent, direction, _hits, rotation, exit, Mask, QueryTriggerInteraction.Ignore);
-            failure = "near-plane departure path obstructed";
-            if (hits == _hits.Length)
-                return -1f;
-            for (var i = 0; i < hits; i++)
-            {
-                var hit = _hits[i];
-                if (Classify(hit.collider, player, target) != Blocker.Solid ||
-                    (hit.distance <= 0.0001f && Array.IndexOf(_departures, hit.collider, 0, departures) >= 0))
-                    continue;
-                obstruction = hit.collider;
-                contact = hit;
-                return -1f;
-            }
-
-            var end = center + direction * exit;
-            count = Physics.OverlapBoxNonAlloc(end, extent, _overlaps, rotation, Mask, QueryTriggerInteraction.Ignore);
-            failure = "near-plane departure endpoint still overlaps";
-            if (count == _overlaps.Length)
-                return -1f;
-            for (var i = 0; i < count; i++)
-            {
-                if (Classify(_overlaps[i], player, target) == Blocker.Solid)
+                var nearest = length;
+                for (var i = 0; i < count; i++)
                 {
-                    obstruction = _overlaps[i];
-                    return -1f;
-                }
-            }
-
-            // Check the segment from its clear end as well. In particular a
-            // concave mesh can contribute a second face hidden by its initial
-            // penetration in the forward cast. That face must not lie beyond
-            // the distance predicted by the initial separation.
-            hits = Physics.BoxCastNonAlloc(end, extent, -direction, _hits, rotation, exit, Mask, QueryTriggerInteraction.Ignore);
-            failure = "near-plane reverse departure found an intervening surface";
-            if (hits == _hits.Length)
-                return -1f;
-            var witnessedExit = false;
-            for (var i = 0; i < hits; i++)
-            {
-                var hit = _hits[i];
-                if (Classify(hit.collider, player, target) != Blocker.Solid)
-                    continue;
-                var departure = Array.IndexOf(_departures, hit.collider, 0, departures);
-                if (hit.distance <= 0.0001f || departure < 0 ||
-                    exit - hit.distance > _departureDistances[departure] + 2f * ContactSkin ||
-                    Vector3.Dot(hit.normal, direction) <= 0.001f)
-                {
-                    obstruction = hit.collider;
+                    var hit = hits[i];
+                    if (!Solid(hit.collider) || hit.distance >= nearest)
+                        continue;
+                    // A surface touching the focus and facing away from the ray
+                    // cannot occlude it. Other ray hits limit even a clear end pose.
+                    if (kind == QueryKind.Visibility && hit.distance <= ContactSkin &&
+                        Vector3.Dot(hit.normal, _backward) > 0f)
+                        continue;
+                    nearest = hit.distance;
                     contact = hit;
-                    return -1f;
                 }
-                witnessedExit = true;
+                if (nearest == length)
+                    return end;
+                var floor = kind == QueryKind.Visibility ? Mathf.Min(MinimumDistance, end) : start;
+                return Mathf.Max(floor, start + nearest - ContactSkin);
             }
-            failure = "near-plane departure has no confirmed surface";
-            return witnessedExit ? exit : -1f;
-        }
 
-        private bool TryDeparture(Collider collider, Vector3 center, Vector3 extent, Quaternion rotation,
-            Vector3 direction, out float distance)
-        {
-            distance = 0f;
-            var probe = PenetrationBox(extent);
-            if (!Physics.ComputePenetration(probe, center, rotation, collider, collider.transform.position,
-                    collider.transform.rotation, out var normal, out var depth))
+            private bool Solid(Collider? collider)
             {
-                // Concave physics shapes can give no penetration vector at a
-                // triangle boundary. Use the actual nearby surface as a witness,
-                // never the mesh's outer bounds.
-                if (!collider.Raycast(new Ray(center + direction * PlaneDepartureLimit, -direction),
-                        out var hit, PlaneDepartureLimit + ContactSkin))
-                    return false;
-                normal = hit.normal;
-                var offset = Vector3.Dot(center - hit.point, normal);
-                var local = Quaternion.Inverse(rotation) * normal;
-                var support = Mathf.Abs(local.x) * extent.x + Mathf.Abs(local.y) * extent.y + Mathf.Abs(local.z) * extent.z;
-                if (offset < -ContactSkin || offset > support + ContactSkin)
-                    return false;
-                depth = Mathf.Max(0f, support - offset);
+                var kind = _owner.Classify(collider, _player, _target);
+#if LUMALENS_DEV
+                if (kind != CameraClearance.Blocker.None && kind != CameraClearance.Blocker.Solid)
+                    (Ignored, IgnoredCollider) = (kind, collider);
+#endif
+                return kind == CameraClearance.Blocker.Solid;
             }
-            var outward = Vector3.Dot(normal, direction);
-            if (outward <= 0.001f)
-                return false;
-            distance = (depth + ContactSkin) / outward;
-            return true;
-        }
 
-        private BoxCollider PenetrationBox(Vector3 extent)
-        {
-            // ComputePenetration takes an explicit pose and does not require a
-            // registered collider in the physics scene.
-            if (_penetrationBox == null)
-            {
-                var query = new GameObject("Luma Lens clearance query") { hideFlags = HideFlags.HideAndDontSave };
-                query.SetActive(false);
-                _penetrationBox = query.AddComponent<BoxCollider>();
-            }
-            _penetrationBox.size = extent * 2f;
-            return _penetrationBox;
+            private enum QueryKind { Visibility, Eye, NearPlane }
         }
 
         internal static float NearPlaneRadius(Camera camera, Vector3[] corners)
@@ -432,6 +350,7 @@ namespace LumaLens.Runtime
     {
         internal readonly bool Blocked;
         internal readonly string Reason;
+        internal readonly bool Ambiguous;
         internal readonly Collider? Collider;
         internal readonly Vector3 Point;
         internal readonly Vector3 Normal;
@@ -451,17 +370,22 @@ namespace LumaLens.Runtime
         internal readonly bool Recovering;
         internal readonly Collider? EyeOverlap;
         internal readonly Collider? PlaneOverlap;
-        internal readonly float RecoveryFloor;
-        internal readonly float DepartureLength;
+        internal readonly float ClearStart;
+        internal readonly float VisibilityLimit;
+        internal readonly bool VisibilityUnknown;
+        internal readonly int PoseChecks;
+        internal readonly Collider? PoseBlocker;
 
-        internal ClearanceReport(string reason, Collider? collider, Vector3 point, Vector3 normal, float hitDistance,
+        internal ClearanceReport(OrbitLimit limit, Collider? collider, Vector3 point, Vector3 normal, float hitDistance,
             CameraClearance.Blocker ignored, Collider? ignoredCollider, int mask, float desired, float safe,
             float effective, Vector3 center, Vector3 probeStart, float probeLength, Vector3 extent,
-            Quaternion rotation, float near, bool recovering, Collider? eyeOverlap, Collider? planeOverlap, float recoveryFloor,
-            float departureLength)
+            Quaternion rotation, float near, bool recovering, Collider? eyeOverlap, Collider? planeOverlap, float clearStart,
+            float visibilityLimit, bool visibilityUnknown, int poseChecks, Collider? poseBlocker)
         {
             Blocked = safe < desired;
-            Reason = reason;
+            Reason = limit.ToString();
+            Ambiguous = visibilityUnknown || limit == OrbitLimit.NoClearPose ||
+                limit == OrbitLimit.PoseQuerySaturated || limit == OrbitLimit.SweepQuerySaturated;
             Collider = collider;
             Point = point;
             Normal = normal;
@@ -481,8 +405,11 @@ namespace LumaLens.Runtime
             Recovering = recovering;
             EyeOverlap = eyeOverlap;
             PlaneOverlap = planeOverlap;
-            RecoveryFloor = recoveryFloor;
-            DepartureLength = departureLength;
+            ClearStart = clearStart;
+            VisibilityLimit = visibilityLimit;
+            VisibilityUnknown = visibilityUnknown;
+            PoseChecks = poseChecks;
+            PoseBlocker = poseBlocker;
         }
     }
 #endif

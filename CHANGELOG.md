@@ -2,6 +2,21 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.11
+
+### What's New
+
+- Replace the gameplay clearance solver's focus-overlap gate. A ray independently bounds subject visibility. The solver finds a clear camera pose along that interval, then sweeps the eye and projection-sized near plane for solid obstructions.
+- Keep the existing native activity handoff path and native fadeable-scenery rules. Development records the first clear pose, visibility bound, overlap identities, and inconclusive query status.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. Existing camera and diagnostic settings carry over.
+
+### Known Issues
+
+Regression coverage models the recorded ground-level cases and simulated obstructions. Live Unity physics and gameplay still need confirmation. Navigation mesh metadata alone does not identify geometry that is safe to ignore. In a fully occupied or ambiguous interval the solver uses the available visibility bound, which can leave clipping in tight geometry. v1.0.5 remains the latest stable release.
+
 ## 1.0.10
 
 ### What's New
