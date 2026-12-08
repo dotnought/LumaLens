@@ -2,6 +2,22 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.14
+
+### What's New
+
+- Limit predictive feelers to reachable camera poses along the current orbit command. Validate candidates with the original clearance solver and current lens projection before applying a weighted soft limit.
+- Blend predictive retraction and release in world-distance units, independently of native hard recovery. Hard clearance still applies immediately. Disabling prediction restores v1.0.11 collision behavior.
+- Development telemetry records candidate eligibility, angles, clearance confirmation, and the soft and hard responses.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. v1.0.11 remains stable. Existing F1 settings carry over.
+
+### Known Issues
+
+Verified with deterministic replay and modeled geometry. Live Unity collision behavior still needs confirmation. Translation-only approaches and suddenly appearing obstructions may still require immediate hard correction.
+
 ## 1.0.13
 
 ### What's New

@@ -35,15 +35,13 @@ namespace LumaLens.Runtime
         internal void ForgetLevel()
         {
             Reset();
-            _body = null;
-            _bodyOwner = _bodyTarget = null;
-            _bodyRetryFrame = 0;
+            _predictivePlayer = _predictiveTarget = null;
             Array.Clear(_classified, 0, _classified.Length);
             Array.Clear(_transitionClassified, 0, _transitionClassified.Length);
         }
 
         internal float Resolve(Camera camera, Vector3 pivot, Vector3 backward, float desired, Transform? player,
-            Transform? target, float dt, float recovery, bool predictive, float inward, int predictionRevision
+            Transform? target, float dt, float recovery, bool predictive, float inward, int predictionRevision, in OrbitCommand command
 #if LUMALENS_DEV
             , out ClearanceReport report
 #endif
@@ -76,8 +74,8 @@ namespace LumaLens.Runtime
                 baseline = Mathf.Max(result.ClearStart, baseline);
             _distance = baseline < desired ? baseline : float.NaN;
 
-            var effective = Predict(result, query.VisibilityUnknown, baseline, desired, pivot, camera.transform.position,
-                rotation * Vector3.right, player, target, dt, recovery, predictive, inward, predictionRevision);
+            var effective = Predict(result, query.VisibilityUnknown, baseline, desired, command, localCenter, extent, player, target,
+                dt, recovery, predictive, inward, predictionRevision);
 #if LUMALENS_DEV
             var rayBound = result.Limit == OrbitLimit.Visibility ||
                 (visibility < desired && float.IsNaN(result.ClearStart));

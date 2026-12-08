@@ -20,6 +20,7 @@ namespace LumaLens.Runtime
         private bool _clearanceFailed;
         private bool _reportedClearanceUnavailable;
         private float _selectedPitch = float.NaN;
+        private bool _predictiveGameplay;
         private NativeActivity _nativeActivity;
         private float _activityReadyAt = float.PositiveInfinity;
         private bool _restoreActivityOrbit;
@@ -320,6 +321,7 @@ namespace LumaLens.Runtime
                 _scope = camera;
                 _scopeTarget = target;
                 _scopePitch = pitch;
+                _predictiveGameplay = viewUse == ViewUse.Gameplay && !returnFromActivity && !menuInput;
                 _scopeZoom = ZoomPatched && !_inputFailed;
                 _scopeUpdate = advance;
                 if (returnFromActivity)
@@ -575,13 +577,17 @@ namespace LumaLens.Runtime
                 var offset = position - pivot;
                 var desired = offset.magnitude;
                 if (!CameraMath.Finite(desired) || desired < 0.001f)
+                {
+                    _clearance.ResetPrediction(PredictionState.ScopeReset);
                     return;
+                }
 
                 var direction = offset / desired;
                 var distance = _clearance.Resolve(renderer, pivot, direction, desired,
                     _activePlayer != null ? _activePlayer.transform : null, _scopeTarget,
                     Time.unscaledDeltaTime, _settings.DistanceRecoveryDuration.Value,
-                    _settings.PredictiveCollisionAvoidance.Value, _settings.DistanceInwardDuration.Value, _settings.PredictionRevision
+                    _settings.PredictiveCollisionAvoidance.Value, _settings.DistanceInwardDuration.Value,
+                    _settings.PredictionRevision, PredictionCommand(camera, pivot, direction, desired)
 #if LUMALENS_DEV
                     , out var report
 #endif
@@ -620,6 +626,40 @@ namespace LumaLens.Runtime
             {
                 _clearanceFailed = true;
                 _log.LogWarning($"Camera distance avoidance failed and was disabled for this session: {error.Message}");
+            }
+        }
+
+        private OrbitCommand PredictionCommand(object camera, Vector3 pivot, Vector3 backward, float desired)
+        {
+            if (!_settings.PredictiveCollisionAvoidance.Value || !_predictiveGameplay || _scopeTarget == null ||
+                _transition.Blending || Projected(camera).HasValue || !CameraMath.Finite(_selectedPitch))
+                return default;
+            try
+            {
+                if (!_game.TryReadPrediction(camera, pivot, out var nativeDirection, out var selectedYaw))
+                    return default;
+                var angle = _game.BaseAngle(camera);
+                var min = _game.NativePitchLimit(camera, float.MinValue);
+                var max = _game.NativePitchLimit(camera, float.MaxValue);
+                if (!_scopePitch && (min == float.MinValue || max == float.MaxValue))
+                    return default;
+                // Derive the exact registered manual limits for this scope and
+                // convert through the same branch restriction as native reads.
+                var a = CameraMath.ViewingAngle(angle, CameraMath.GuardOrbitPitch(angle, PitchLimit(camera, min, true)));
+                var b = CameraMath.ViewingAngle(angle, CameraMath.GuardOrbitPitch(angle, PitchLimit(camera, max, false)));
+                if (_selectedPitch < Math.Min(a, b) - 0.05f || _selectedPitch > Math.Max(a, b) + 0.05f)
+                    return default;
+                var framing = FramingPatched ? _settings.Framing : default;
+                var elevation = framing.Enabled ? Math.Min(_pivotElevation, framing.MaximumHeight) : 0f;
+                return new OrbitCommand(new OrbitVector(pivot.x, pivot.y, pivot.z),
+                    new OrbitVector(backward.x, backward.y, backward.z),
+                    new OrbitVector(nativeDirection.x, nativeDirection.y, nativeDirection.z),
+                    desired, angle, Math.Min(a, b), Math.Max(a, b), _selectedPitch, selectedYaw,
+                    _scopeTarget.position.y, elevation, framing, _torsoRise, Time.deltaTime, Time.smoothDeltaTime);
+            }
+            catch (Exception)
+            {
+                return default;
             }
         }
 
@@ -1149,7 +1189,7 @@ namespace LumaLens.Runtime
                 ? $"{Identity(report.Collider)}/layer {report.Collider.gameObject.layer}" : "none";
             return $"clearance={report.Reason}, mask=0x{report.Mask:X}, hit={collider}, hitDistance={report.HitDistance:F3}, " +
                 $"ignored={report.Ignored}, nearPlane={report.Extent:F3}, desired={report.Desired:F3}, safe={report.Safe:F3}, " +
-                $"soft={report.Prediction.Soft:F3}, prediction={report.Prediction.State}, effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
+                $"soft={report.Prediction.Aggregate:F3}, prediction={report.Prediction.State}, effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
                 $"desiredPosition={_desiredPosition:F3}, effectivePosition={_effectivePosition:F3}.";
         }
 
@@ -1177,12 +1217,18 @@ namespace LumaLens.Runtime
         private string PredictionFields(ClearanceReport report)
         {
             var prediction = report.Prediction;
-            var body = _diagnostics.ColliderId(prediction.Body);
-            var builder = new System.Text.StringBuilder(560);
-            builder.Append($"{{\"state\":\"{prediction.State}\",\"previous\":\"{prediction.PreviousState}\"," +
-                $"\"anchor\":{(body == 0 ? "null" : DiagnosticJson.V(prediction.Anchor))},\"body\":{body}," +
-                $"\"hard\":{DiagnosticJson.N(report.Safe / report.Desired)},\"soft\":{DiagnosticJson.N(prediction.Soft)}," +
-                $"\"aggregate\":{DiagnosticJson.N(prediction.Aggregate)},\"applied\":{DiagnosticJson.N(report.Effective / report.Desired)},\"rays\":[");
+            var builder = new System.Text.StringBuilder(680);
+            var mandatory = !report.Ambiguous && CameraMath.Finite(report.ClearStart) &&
+                (report.Safe < report.Desired - prediction.Correction || report.ClearStart > report.Desired - prediction.Correction);
+            builder.Append($"{{\"state\":\"{prediction.State}\"," +
+                $"\"hard\":{DiagnosticJson.N(report.Safe / report.Desired)},\"soft\":{DiagnosticJson.N(prediction.Aggregate)}," +
+                $"\"pitchLimits\":[{DiagnosticJson.N(prediction.Low)},{DiagnosticJson.N(prediction.High)}]," +
+                $"\"pitch\":[{DiagnosticJson.N(prediction.RenderedPitch)},{DiagnosticJson.N(prediction.SelectedPitch)}]," +
+                $"\"yaw\":[{DiagnosticJson.N(prediction.RenderedYaw)},{DiagnosticJson.N(prediction.SelectedYaw)}]," +
+                $"\"commandChange\":[{DiagnosticJson.N(prediction.PitchStep)},{DiagnosticJson.N(prediction.YawStep)}]," +
+                $"\"correction\":{DiagnosticJson.N(prediction.Correction)},\"mandatoryClamp\":{(mandatory ? "true" : "false")}," +
+                "\"preliminary\":\"notUsed\"," +
+                $"\"applied\":{DiagnosticJson.N(report.Effective / report.Desired)},\"rays\":[");
             if (prediction.Samples is { } samples)
             {
                 for (var i = 1; i < samples.Length; i++)
@@ -1193,6 +1239,7 @@ namespace LumaLens.Runtime
                         builder.Append(',');
                     builder.Append($"{{\"id\":{i},\"angles\":[{ray.Pitch},{ray.Yaw}],\"status\":\"{sample.Status}\"," +
                         $"\"countdown\":{sample.Countdown},\"fraction\":{DiagnosticJson.N(sample.Fraction)}," +
+                        $"\"candidate\":[{DiagnosticJson.N(sample.Pitch)},{DiagnosticJson.N(sample.Yaw)}]," +
                         $"\"blocker\":{_diagnostics.ColliderId(sample.Blocker)}}}");
                 }
             }

@@ -14,8 +14,8 @@ See the [installation guide](playing.md) for setup, controls, and access to F1 s
 | **Camera · ExpandedPitch** | On | Extend the vertical range of the existing orbit controls. The game still applies its sensitivity and inversion settings. |
 | **Camera · LowestAngle / HighestAngle** | 5° / 82° | Set manual orbit bounds in degrees below horizontal. Native collision and terrain can still affect the final angle. |
 | **Camera · DynamicObstructionAvoidance** | On | From v1.0.8, shorten gameplay distance along the current view near solid geometry. The selected zoom is kept for when the path clears. |
-| **Camera · PredictiveCollisionAvoidance** | On | From v1.0.13, use six spatial rays to ease inward near an obstacle, even while stationary. Turning it off restores v1.0.11 collision behavior. |
-| **Camera · DistanceInwardDuration** | 0.12 s | Linear inward blend time for a spatial ray hit. Zero applies the soft target immediately. Actual contact always clamps immediately. |
+| **Camera · PredictiveCollisionAvoidance** | On | From v1.0.14, ease inward when a reachable camera pose along the commanded orbit would be obstructed. Turning it off restores v1.0.11 collision behavior. |
+| **Camera · DistanceInwardDuration** | 0.12 s | Linear inward blend time for a confirmed candidate obstruction. Zero applies the soft target immediately. Actual contact always clamps immediately. |
 | **Camera · DistanceRecoveryDuration** | 0.25 s | Outward recovery time. Prediction uses a linear step each frame. Zero applies recovery immediately. |
 | **Camera · TerrainPitchStrength** | Legacy | From v1.0.8, this entry is hidden from F1 and has no effect. Native activities use the game’s terrain correction. |
 | **Camera · RestoreAfterScriptedCamera** | On | Restore the selected manual angle when the same local player and camera return to gameplay. Manual pitch preferences are limited to the running game. |
@@ -29,7 +29,7 @@ See the [installation guide](playing.md) for setup, controls, and access to F1 s
 | **Framing · NativePivotAngle** | 45° | Use the native pivot at this angle below horizontal and at steeper angles. Set this higher than **FullElevationAngle**. |
 | **Input · ZoomDuringFishingAndPlacement** | Off | Allow zoom in compatible activities when the activity’s native camera option is off and its input map is verified safe. |
 
-The retained inward and outward defaults are 0.12 s and 0.25 s. Use 0.10 s and 0.15 s to match the inspected Lyra revision's blend settings. At a shallow angle and long zoom, the downward ray can hit the floor and shorten the view even while the camera is stationary.
+The retained inward and outward defaults are 0.12 s and 0.25 s. Use 0.10 s and 0.15 s to match the inspected Lyra revision's blend settings. Stationary, uncommanded directions do not contribute. Translation-only approaches and sudden contacts use the hard solver.
 
 From v1.0.8, framing uses the selected physical gameplay pitch when the native orbit hook is verified. It uses the rendered viewing angle as a fallback. The elevation is independent of zoom distance so the camera can keep the same aim point as you zoom. The configured height supplies the full lift when the character collider is unavailable or gives a negligible or negative torso rise.
 

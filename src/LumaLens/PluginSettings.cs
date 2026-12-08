@@ -85,9 +85,9 @@ namespace LumaLens
             DynamicObstructionAvoidance = file.Bind("Camera", "DynamicObstructionAvoidance", true,
                 "Bring the gameplay camera closer along the selected angle when solid scenery blocks its path.");
             PredictiveCollisionAvoidance = file.Bind("Camera", "PredictiveCollisionAvoidance", true,
-                "Use six spatial rays around the gameplay camera's orbit to anticipate nearby obstructions, even when stationary.");
+                "Check reachable camera poses along the commanded orbit and ease inward for confirmed obstructions.");
             DistanceInwardDuration = Number("Camera", "DistanceInwardDuration", 0.12f, 0f, 1f,
-                "Linear blend time in seconds for inward movement prompted by a spatial ray. The hard collision limit always applies immediately.");
+                "Linear blend time in seconds for inward movement prompted by a confirmed candidate obstruction. The hard collision limit always applies immediately.");
             DistanceRecoveryDuration = Number("Camera", "DistanceRecoveryDuration", 0.25f, 0f, 2f,
                 "Outward recovery time in seconds. Prediction uses a linear step each frame. Zero restores distance immediately.");
             RestorePitch = file.Bind("Camera", "RestoreAfterScriptedCamera", true,

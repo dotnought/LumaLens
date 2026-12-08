@@ -40,6 +40,8 @@ namespace LumaLens.Runtime
         private readonly Func<object?, float>? _readYaw;
         private readonly Action<object, float>? _writeYaw;
         private readonly Action<object, float>? _writeDistance;
+        private readonly Func<object?, Vector3>? _predictiveDirection;
+        private readonly Func<object?, Vector3>? _predictiveFocus;
 #if LUMALENS_DEV
         private readonly FieldInfo? _focusSmooth;
         private readonly FieldInfo? _position;
@@ -66,6 +68,8 @@ namespace LumaLens.Runtime
         internal GameCamera(Type camera, ManualLogSource log)
         {
             Type = camera;
+            _predictiveDirection = ReadOrbitVector(camera, "directionSmooth");
+            _predictiveFocus = ReadOrbitVector(camera, "m_focusSmooth");
 #if LUMALENS_DEV
             _focusSmooth = camera.GetField("m_focusSmooth", MemberAccess.Instance);
             _position = camera.GetField("m_position", MemberAccess.Instance);
@@ -372,6 +376,30 @@ namespace LumaLens.Runtime
             new CameraPerspective(pitch && CanReadNativePitch ? CameraMath.ViewingAngle(BaseAngle(camera), Pitch(camera)) : float.NaN,
                 yaw ? _readYaw?.Invoke(camera) ?? float.NaN : float.NaN,
                 zoom ? _readDistance?.Invoke(camera) ?? float.NaN : float.NaN, elevation);
+
+        internal bool TryReadPrediction(object camera, Vector3 pivot, out Vector3 direction, out float yaw)
+        {
+            direction = default;
+            yaw = _readYaw?.Invoke(camera) ?? float.NaN;
+            if (_predictiveDirection == null || _predictiveFocus == null || !CameraMath.Finite(yaw))
+                return false;
+
+            // Predict only the verified native focus/orbit path. Animation and
+            // camera shake can offset the pivot independently of both.
+            if (!((_predictiveFocus(camera) - pivot).sqrMagnitude < 0.0001f))
+                return false;
+            direction = _predictiveDirection(camera);
+            return true;
+        }
+
+        private static Func<object?, Vector3>? ReadOrbitVector(Type camera, string name)
+        {
+            var field = camera.GetField(name, MemberAccess.Instance);
+            if (field?.FieldType.FullName != "Unity.Mathematics.float3")
+                return null;
+            try { return MemberAccess.Read<Vector3>(field); }
+            catch (Exception) { return null; } // Compatibility fallback is hard-only.
+        }
 
         internal void ReapplyOrbit(object camera, CameraPerspective view, bool pitch, bool yaw, float nativeDistance, PitchSettings settings, bool expanded)
         {
