@@ -1,0 +1,119 @@
+name: Build Luma Lens
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'feature/**']
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: global.json
+      - name: Validate tag and changelog
+        if: github.ref_type == 'tag'
+        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME"
+      - name: Restore locked dependencies
+        run: dotnet restore LumaLens.sln --locked-mode
+      - name: Compile both build flavors
+        run: |
+          dotnet build LumaLens.sln -c Release --no-restore -p:ContinuousIntegrationBuild=true
+          dotnet build LumaLens.sln -c Development --no-restore -p:ContinuousIntegrationBuild=true
+      - name: Run tests
+        run: dotnet test LumaLens.sln -c Release --no-build --no-restore
+      - name: Install Mono for runtime verification
+        run: |
+          if ! command -v mono >/dev/null || [[ ! -f /usr/lib/mono/4.5/Facades/netstandard.dll ]]; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends mono-devel
+          fi
+      - name: Verify plugin assembly references and official BepInEx Harmony on Mono
+        run: bash scripts/check-runtime.sh
+      - name: Package and verify
+        shell: bash
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=(--expected-tag "$GITHUB_REF_NAME")
+          fi
+          python3 scripts/package.py --configuration Release --output dist/release "${args[@]}"
+          python3 scripts/package.py --configuration Development --output dist/development "${args[@]}"
+          for flavor in release development; do
+            (cd "dist/$flavor" && sha256sum --check --strict ./*.zip.sha256)
+          done
+      - name: Upload Release ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/release/*.zip
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+      - name: Upload Release SHA-256 checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/release/*.zip.sha256
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+      - name: Upload Development ZIP
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/development/*.zip
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+      - name: Upload Development SHA-256 checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/development/*.zip.sha256
+          archive: false
+          overwrite: true
+          if-no-files-found: error
+      - name: Stage verified assets for release publication
+        if: github.ref_type == 'tag'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-publication
+          path: dist/
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: release-publication
+          path: publication
+      - name: Publish verified pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          mkdir release-assets
+          cp publication/release/* publication/development/* release-assets/
+          python3 scripts/publish_release.py "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --commit "$(git rev-parse HEAD)" --assets release-assets --development

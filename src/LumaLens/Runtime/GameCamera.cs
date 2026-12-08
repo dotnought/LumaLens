@@ -1,0 +1,380 @@
+using System;
+using System.Reflection;
+using BepInEx.Logging;
+using LumaLens.Core;
+using UnityEngine;
+using Object = UnityEngine.Object;
+
+namespace LumaLens.Runtime
+{
+    internal enum CameraTargetStatus
+    {
+        NoUpdate,
+        InactiveController,
+        InactiveRenderer,
+        NoTrackingTarget,
+        NoTargetTransform,
+        NoLocalOwner,
+        Owned
+    }
+
+    internal sealed class GameCamera
+    {
+        private readonly Type? _localPlayer;
+        private readonly Type? _contextManager;
+        private readonly Func<object?, bool>? _consoleActive;
+        private readonly Func<object?, object>? _trackingTarget;
+        private readonly Func<object?, object>? _playerInput;
+        private readonly Func<object?, Camera>? _unityCamera;
+        private readonly NamedState? _context;
+        private readonly NamedState? _mode;
+        private readonly Func<object?, float>? _readMin;
+        private readonly Func<object?, float>? _readMax;
+        private readonly Func<object?, float>? _readPitch;
+        private readonly Func<object?, float>? _readTraced;
+        private readonly Action<object, float>? _writePitch;
+        private readonly Action<object, float>? _writeTraced;
+        private readonly Func<object?, float>? _baseAngle;
+        private readonly Func<object?, float>? _readDistance;
+        private readonly Func<object?, float>? _readYaw;
+        private readonly Action<object, float>? _writeYaw;
+        private readonly Action<object, float>? _writeDistance;
+        private readonly Func<object?, bool?>? _isFishing;
+        private readonly Func<object?, bool?>? _isPlacing;
+        private Component? _player;
+        private Component? _contextOwner;
+        private Component? _contextPlayer;
+        private object? _lastTarget;
+        private Transform? _targetTransform;
+        private Type? _targetAdapterType;
+        private Func<object?, Transform>? _targetAdapter;
+        private float _retryTargetAt;
+        private float _retryContextAt;
+        private Component? _rendererOwner;
+        private Camera? _attachedRenderer;
+        private float _retryRendererAt;
+
+        internal GameCamera(Type camera, ManualLogSource log)
+        {
+            Type = camera;
+            _localPlayer = GameTypes.GameType("LocalPlayerController");
+            _contextManager = GameTypes.GameType("ControlContextManager");
+            if (_localPlayer?.IsSubclassOf(typeof(Component)) != true)
+                _localPlayer = null;
+            if (_contextManager?.IsSubclassOf(typeof(Component)) != true)
+                _contextManager = null;
+
+            var tracker = MemberAccess.Getter(camera, "TrackingTarget")
+                ?? MemberAccess.Method(camera, "get_TrackingTarget", null);
+            var trackerField = camera.GetField("m_trackingTarget", MemberAccess.Instance);
+            if (tracker != null && !tracker.IsStatic && !tracker.ReturnType.IsValueType && tracker.ReturnType != typeof(void))
+                _trackingTarget = MemberAccess.Read<object>(tracker);
+            else if (trackerField != null && !trackerField.FieldType.IsValueType)
+                _trackingTarget = MemberAccess.Read<object>(trackerField);
+
+            _context = NamedState.Discover(_contextManager, "CurrentMode");
+            _isFishing = ReadContextFlag(_contextManager, "IsFishing");
+            _isPlacing = ReadContextFlag(_contextManager, "IsPlacing");
+            var console = MemberAccess.Getter(_contextManager, "IsConsoleActive", typeof(bool))
+                ?? MemberAccess.Method(_contextManager, "IsConsoleActive", typeof(bool));
+            if (console != null && (_context == null || !(_context.IsStatic && !console.IsStatic)))
+                _consoleActive = MemberAccess.Read<bool>(console);
+            _mode = NamedState.Discover(camera, "Mode");
+
+            var inputType = GameTypes.Exact("Unity.InputSystem", "UnityEngine.InputSystem.PlayerInput");
+            if (inputType != null && MemberAccess.Field(_localPlayer, "m_input", inputType) is FieldInfo input)
+                _playerInput = MemberAccess.Read<object>(input);
+            if (MemberAccess.Field(camera, "m_camera", typeof(Camera)) is FieldInfo unityCamera)
+                _unityCamera = MemberAccess.Read<Camera>(unityCamera);
+
+            Distance = MemberAccess.Field(camera, "m_distance", typeof(float));
+            MinPitch = MemberAccess.Field(camera, "m_minPitch", typeof(float));
+            MaxPitch = MemberAccess.Field(camera, "m_maxPitch", typeof(float));
+            ManualPitch = MemberAccess.Field(camera, "m_pitch", typeof(float));
+            TracedPitch = MemberAccess.Field(camera, "m_pitch_traced", typeof(float));
+            Yaw = MemberAccess.Field(camera, "m_axisRotation", typeof(float));
+            _baseAngle = ReadFloat(MemberAccess.Field(camera, "m_angle", typeof(float)));
+            _readMin = ReadFloat(MinPitch);
+            _readMax = ReadFloat(MaxPitch);
+            _readPitch = ReadFloat(ManualPitch);
+            _readTraced = ReadFloat(TracedPitch);
+            _writePitch = WriteFloat(ManualPitch);
+            _writeTraced = WriteFloat(TracedPitch);
+            _readDistance = ReadFloat(Distance);
+            _readYaw = ReadFloat(Yaw);
+            _writeYaw = WriteFloat(Yaw);
+            _writeDistance = WriteFloat(Distance);
+
+            log.LogInfo($"Camera API: {camera.FullName}; local target proof: {CanIdentifyPlayer}; PlayerInput field: {_playerInput != null}.");
+            log.LogInfo($"Native contexts: {_context?.Declared ?? "CurrentMode unavailable"}; " +
+                $"context source: {(_context?.IsStatic == true ? "static" : "local ControlContextManager")}.");
+            log.LogInfo($"Native camera modes: {_mode?.Declared ?? "Mode unavailable"}.");
+            log.LogInfo($"Native activity flags: IsFishing={_isFishing != null}, IsPlacing={_isPlacing != null}.");
+            if (!CanIdentifyPlayer)
+                log.LogWarning($"Required camera members found: LocalPlayerController={_localPlayer != null}, " +
+                    $"tracking target={_trackingTarget != null}, CurrentMode={_context != null}, Mode={_mode != null}.");
+            if (Distance == null || !CanExpandPitch)
+                log.LogWarning($"Camera fields found: distance={Distance != null}, base angle={_baseAngle != null}, " +
+                    $"pitch limits={MinPitch != null && MaxPitch != null}, " +
+                    $"writable manual/traced pitch={_writePitch != null && _writeTraced != null}.");
+        }
+
+        internal Type Type { get; }
+        internal FieldInfo? Distance { get; }
+        internal FieldInfo? MinPitch { get; }
+        internal FieldInfo? MaxPitch { get; }
+        internal FieldInfo? ManualPitch { get; }
+        internal FieldInfo? TracedPitch { get; }
+        internal FieldInfo? Yaw { get; }
+        internal bool CanRestoreYaw => _writeYaw != null;
+        internal bool CanReadPlayerInput => _playerInput != null;
+        internal bool CanIdentifyPlayer => _localPlayer != null && _trackingTarget != null && _context != null && _mode != null;
+        internal bool CanReadNativePitch => _baseAngle != null && _readPitch != null && _readTraced != null;
+        internal bool CanExpandPitch => _baseAngle != null && MinPitch != null && MaxPitch != null &&
+            _readPitch != null && _writePitch != null && _readTraced != null && _writeTraced != null;
+
+        internal object? PairedInput => Alive(_player) ? _playerInput?.Invoke(_player) : null;
+        internal object? ReadPairedInput(Component? knownPlayer) =>
+            knownPlayer != null ? _playerInput?.Invoke(knownPlayer) : PairedInput;
+        internal Component? Player => Alive(_player) ? _player : null;
+        internal string? TrackingTargetType => _lastTarget?.GetType().FullName;
+        internal string LastTargetIdentity => _lastTarget is Object target && target != null
+            ? $"{target.name}#{target.GetInstanceID()} (last resolved)" : "unavailable";
+
+        internal bool InteractionActive() => _isFishing?.Invoke(_contextOwner) == true ||
+            _isPlacing?.Invoke(_contextOwner) == true;
+
+        internal (bool? fishing, bool? placing) ReadActivity() =>
+            (_isFishing?.Invoke(_contextOwner), _isPlacing?.Invoke(_contextOwner));
+
+        private static Func<object?, bool?>? ReadContextFlag(Type? type, string name)
+        {
+            var getter = MemberAccess.Getter(type, name, typeof(bool)) ?? MemberAccess.Method(type, name, typeof(bool));
+            if (getter == null)
+                return null;
+            var read = MemberAccess.Read<bool>(getter);
+            return owner => getter.IsStatic || Alive(owner) ? read(owner) : (bool?)null;
+        }
+
+        internal CameraTargetStatus FindLocalTarget(object instance, out Transform? target)
+        {
+            target = null;
+            if (!(instance is Behaviour camera) || !camera.isActiveAndEnabled)
+                return CameraTargetStatus.InactiveController;
+
+            var renderCamera = _unityCamera?.Invoke(instance);
+            if (_unityCamera != null && (renderCamera == null || !renderCamera.isActiveAndEnabled))
+                return CameraTargetStatus.InactiveRenderer;
+
+            var rawTarget = _trackingTarget!(instance);
+            if (!Alive(rawTarget))
+                return CameraTargetStatus.NoTrackingTarget;
+
+            if (!ReferenceEquals(_lastTarget, rawTarget) || !Alive(_targetTransform))
+            {
+                _lastTarget = rawTarget;
+                _targetTransform = ToTransform(rawTarget);
+                _player = null;
+                _contextOwner = null;
+                _retryTargetAt = 0f;
+                _retryContextAt = 0f;
+            }
+
+            if (!Alive(_targetTransform))
+                return CameraTargetStatus.NoTargetTransform;
+
+            target = _targetTransform;
+            if (Alive(_player) && _player is Behaviour owned && owned.isActiveAndEnabled &&
+                (target == owned.transform || target!.IsChildOf(owned.transform) || owned.transform.IsChildOf(target)))
+                return CameraTargetStatus.Owned;
+
+            if (Time.realtimeSinceStartup >= _retryTargetAt)
+            {
+                _retryTargetAt = Time.realtimeSinceStartup + 1f;
+                var previous = _player;
+                _player = target!.GetComponentInParent(_localPlayer!);
+                if (!Alive(_player))
+                {
+                    var children = target.GetComponentsInChildren(_localPlayer!, false);
+                    if (children.Length == 1 && children[0].transform.parent == target)
+                        _player = children[0];
+                }
+                if (!ReferenceEquals(previous, _player))
+                {
+                    _contextOwner = null;
+                    _retryContextAt = 0f;
+                }
+
+                if (_player is Behaviour resolved && resolved.isActiveAndEnabled)
+                    return CameraTargetStatus.Owned;
+            }
+
+            return CameraTargetStatus.NoLocalOwner;
+        }
+
+        internal void InvalidateTarget()
+        {
+            _lastTarget = null;
+            _targetTransform = null;
+            _player = null;
+            _contextOwner = null;
+            _contextPlayer = null;
+            _retryTargetAt = 0f;
+            _retryContextAt = 0f;
+            _rendererOwner = null;
+            _attachedRenderer = null;
+            _retryRendererAt = 0f;
+        }
+
+        internal Camera? RenderingCamera(object instance)
+        {
+            if (_unityCamera != null)
+            {
+                var renderer = _unityCamera(instance);
+                return renderer != null && renderer.isActiveAndEnabled ? renderer : null;
+            }
+
+            if (!(instance is Component controller) || controller == null)
+                return null;
+
+            if (!ReferenceEquals(_rendererOwner, controller))
+            {
+                _rendererOwner = controller;
+                _attachedRenderer = null;
+                _retryRendererAt = 0f;
+            }
+
+            if (_attachedRenderer != null && _attachedRenderer.isActiveAndEnabled &&
+                _attachedRenderer.transform.IsChildOf(controller.transform))
+                return _attachedRenderer;
+
+            var now = Time.realtimeSinceStartup;
+            if (now < _retryRendererAt)
+                return null;
+
+            // With no explicit camera field, require an unambiguous renderer on this controller's hierarchy.
+            _retryRendererAt = now + 1f;
+            _attachedRenderer = null;
+            Camera? candidate = null;
+            foreach (var child in controller.GetComponentsInChildren<Camera>(false))
+            {
+                if (!child.isActiveAndEnabled || child.cameraType != CameraType.Game)
+                    continue;
+                if (candidate != null)
+                    return null;
+                candidate = child;
+            }
+
+            _attachedRenderer = candidate;
+            return candidate;
+        }
+
+        internal string ReadMode(object camera) => _mode?.Read(camera) ?? "";
+
+        internal bool StillTracks(object camera)
+        {
+            var target = _trackingTarget?.Invoke(camera);
+            return Alive(target) && (ReferenceEquals(target, _lastTarget) ||
+                (_targetTransform != null && ToTransform(target) == _targetTransform));
+        }
+
+        internal string ReadContext(Component? previousLocalPlayer = null)
+        {
+            if (_context == null)
+                return "";
+            if (!_context.IsStatic)
+            {
+                var player = previousLocalPlayer != null ? previousLocalPlayer : Player;
+                if (player == null)
+                    return "";
+                if (!ReferenceEquals(_contextPlayer, player))
+                {
+                    _contextPlayer = player;
+                    _contextOwner = null;
+                    _retryContextAt = 0f;
+                }
+
+                // The player can become the tracking target before its context component is created.
+                if (!Alive(_contextOwner) && Time.realtimeSinceStartup >= _retryContextAt)
+                {
+                    _retryContextAt = Time.realtimeSinceStartup + 1f;
+                    _contextOwner = player.GetComponent(_contextManager!) ?? player.GetComponentInParent(_contextManager!);
+                }
+                if (!Alive(_contextOwner))
+                    return "";
+            }
+            return _consoleActive?.Invoke(_contextOwner) == true ? "Console" : _context.Read(_contextOwner);
+        }
+
+        internal float BaseAngle(object camera) => _baseAngle!(camera);
+        internal float Pitch(object camera) => _readPitch!(camera);
+        internal float Traced(object camera) => _readTraced!(camera);
+        internal void SetPitch(object camera, float value) => _writePitch!(camera, value);
+
+        internal CameraPerspective ReadPerspective(object camera, float elevation, bool pitch, bool yaw, bool zoom) =>
+            new CameraPerspective(pitch && CanReadNativePitch ? BaseAngle(camera) + Pitch(camera) : float.NaN,
+                yaw ? _readYaw?.Invoke(camera) ?? float.NaN : float.NaN,
+                zoom ? _readDistance?.Invoke(camera) ?? float.NaN : float.NaN, elevation);
+
+        internal void ReapplyOrbit(object camera, CameraPerspective view, bool pitch, bool yaw, float nativeDistance)
+        {
+            if (pitch && _baseAngle != null && _writePitch != null &&
+                CameraMath.Finite(view.Pitch) && CameraMath.Finite(BaseAngle(camera)))
+                _writePitch(camera, view.Pitch - BaseAngle(camera));
+            if (yaw && CameraMath.Finite(view.Yaw))
+                _writeYaw?.Invoke(camera, view.Yaw);
+            if (CameraMath.Finite(nativeDistance) && nativeDistance > 0f)
+                _writeDistance?.Invoke(camera, nativeDistance);
+        }
+
+        internal bool LeaveExpandedPitch(object camera, float manual, float traced)
+        {
+            var min = _readMin!(camera);
+            var max = _readMax!(camera);
+            if (!CameraMath.Finite(min) || !CameraMath.Finite(max) || min > max)
+                return false;
+
+            // A script that has already installed a new pitch keeps its value.
+            var restored = false;
+            if (_readPitch!(camera) == manual && CameraMath.Finite(manual) && (manual < min || manual > max))
+            {
+                _writePitch!(camera, (float)CameraMath.Clamp(manual, min, max));
+                restored = true;
+            }
+            if (_readTraced!(camera) == traced && CameraMath.Finite(traced) && (traced < min || traced > max))
+            {
+                _writeTraced!(camera, (float)CameraMath.Clamp(traced, min, max));
+                restored = true;
+            }
+            return restored;
+        }
+
+        internal static bool Alive(object? value) => value is Object unity ? unity != null : value != null;
+
+        private Transform? ToTransform(object? target)
+        {
+            if (target is Component component)
+                return component.transform;
+            if (target is GameObject gameObject)
+                return gameObject.transform;
+            if (target == null)
+                return null;
+
+            var type = target.GetType();
+            if (_targetAdapterType != type)
+            {
+                _targetAdapterType = type;
+                var getter = MemberAccess.Getter(type, "transform", typeof(Transform));
+                _targetAdapter = getter != null && !getter.IsStatic ? MemberAccess.Read<Transform>(getter) : null;
+            }
+
+            return _targetAdapter?.Invoke(target);
+        }
+
+        private static Func<object?, float>? ReadFloat(FieldInfo? field) =>
+            field == null ? null : MemberAccess.Read<float>(field);
+
+        private static Action<object, float>? WriteFloat(FieldInfo? field) =>
+            field == null || field.IsInitOnly ? null : MemberAccess.Write<float>(field);
+    }
+}

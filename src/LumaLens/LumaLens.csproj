@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <Version>1.0.6</Version>
+    <Configurations>Debug;Release;Development</Configurations>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Development'">
+    <DefineConstants>$(DefineConstants);LUMALENS_DEV</DefineConstants>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="BepInEx.Core" Version="[5.4.21]" PrivateAssets="all" />
+    <PackageReference Include="HarmonyX" Version="[2.9.0]" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="[1.0.3]" PrivateAssets="all" />
+    <PackageReference Include="UnityEngine.Modules" Version="[2022.3.62]" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
