@@ -580,7 +580,8 @@ namespace LumaLens.Runtime
                 var direction = offset / desired;
                 var distance = _clearance.Resolve(renderer, pivot, direction, desired,
                     _activePlayer != null ? _activePlayer.transform : null, _scopeTarget,
-                    Time.unscaledDeltaTime, _settings.DistanceRecoveryDuration.Value
+                    Time.unscaledDeltaTime, _settings.DistanceRecoveryDuration.Value,
+                    _settings.PredictiveCollisionAvoidance.Value, _settings.DistanceInwardDuration.Value
 #if LUMALENS_DEV
                     , out var report
 #endif
@@ -1148,7 +1149,7 @@ namespace LumaLens.Runtime
                 ? $"{Identity(report.Collider)}/layer {report.Collider.gameObject.layer}" : "none";
             return $"clearance={report.Reason}, mask=0x{report.Mask:X}, hit={collider}, hitDistance={report.HitDistance:F3}, " +
                 $"ignored={report.Ignored}, nearPlane={report.Extent:F3}, desired={report.Desired:F3}, safe={report.Safe:F3}, " +
-                $"effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
+                $"soft={report.Soft:F3}, effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
                 $"desiredPosition={_desiredPosition:F3}, effectivePosition={_effectivePosition:F3}.";
         }
 
@@ -1168,6 +1169,7 @@ namespace LumaLens.Runtime
                 $"\"halfExtents\":{DiagnosticJson.V(report.Extent)},\"rotation\":{DiagnosticJson.Q(report.Rotation)}," +
                 $"\"pivot\":{DiagnosticJson.V(_clearancePivot)},\"desiredPosition\":{DiagnosticJson.V(_desiredPosition)},\"effectivePosition\":{DiagnosticJson.V(_effectivePosition)}," +
                 $"\"desired\":{DiagnosticJson.N(report.Desired)},\"safe\":{DiagnosticJson.N(report.Safe)},\"effective\":{DiagnosticJson.N(report.Effective)}," +
+                $"\"predictiveLimit\":{DiagnosticJson.N(report.Soft)},\"baselineDistance\":{DiagnosticJson.N(report.Baseline)}," +
                 $"\"recovering\":{(report.Recovering ? "true" : "false")}}}";
         }
 

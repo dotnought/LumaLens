@@ -13,6 +13,15 @@ VERSION_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 REPO_URL = "https://github.com/dotnought/LumaLens"
 
 
+def package_name(tag, development):
+    version = tuple(map(int, tag[1:].split(".")))
+    if version < (1, 0, 12):
+        suffix = "-dev" if development else ""
+    else:
+        suffix = "-Development" if development else "-Consumer"
+    return f"LumaLens-{tag}{suffix}.zip"
+
+
 def release_sections(tag):
     if not VERSION_TAG.fullmatch(tag):
         raise ValueError(f"Expected a version tag such as v1.2.3, received {tag!r}.")
@@ -54,7 +63,7 @@ def player_guide(docs_commit=None):
 
 
 def package_guide(tag, development):
-    flavor = "Development" if development else "Release"
+    flavor = "Development" if development else "Consumer"
     guidance = f"# Luma Lens {tag} ({flavor})\n\nSee Luma Island your way.\n\n{player_guide()}\n"
     if development:
         guidance += "\n#" + doc("diagnostics") + "\n"
@@ -68,12 +77,14 @@ def render(tag, commit, docs_commit, stable, development, historical):
     for sha in (commit, docs_commit):
         if not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise ValueError("Source and documentation references must be full commit SHAs.")
-    consumer = f"LumaLens-{tag}.zip"
+    consumer = package_name(tag, False)
+    downloads = f"{REPO_URL}/releases/download/{tag}"
     flavor = ""
     diagnostics = ""
     if development:
+        development_name = package_name(tag, True)
         flavor = (
-            f"**`LumaLens-{tag}-dev.zip`** is the Development build for profiling and incident capture. "
+            f"**[Development ZIP]({downloads}/{development_name})** · For diagnostics, profiling, and testing. "
             "It uses the same installation path and player settings. Its matching checksum verifies that ZIP."
         )
         diagnostics = "\n#" + doc("diagnostics").replace("# Development diagnostics", "# Development Diagnostics", 1) + "\n"
@@ -92,7 +103,7 @@ def render(tag, commit, docs_commit, stable, development, historical):
         SOURCE_URL=f"{REPO_URL}/tree/{commit}", CHANGES=sections["What's New"],
         FEATURES=sections.get("Features") or doc("features"),
         PLAYING=guide,
-        CONSUMER=consumer, BUILD_FLAVORS=flavor, REPO_URL=REPO_URL,
+        CONSUMER=consumer, CONSUMER_URL=f"{downloads}/{consumer}", BUILD_FLAVORS=flavor, REPO_URL=REPO_URL,
         KNOWN_ISSUES=sections["Known Issues"], DIAGNOSTICS=diagnostics,
     )
     result = re.sub(r"\{\{([A-Z_]+)\}\}", lambda match: values[match[1]], doc("release-template"))

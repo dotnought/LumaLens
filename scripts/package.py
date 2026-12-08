@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from release_notes import package_guide
+from release_notes import package_guide, package_name
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "src" / "LumaLens"
@@ -45,8 +45,7 @@ def main():
     dll_timestamp = (datetime(2000, 1, 1) + timedelta(seconds=4 * slot + 2 * development)).timetuple()[:6]
 
     options.output.mkdir(parents=True, exist_ok=True)
-    suffix = "-dev" if development else ""
-    package = options.output / f"LumaLens-v{VERSION}{suffix}.zip"
+    package = options.output / package_name(f"v{VERSION}", development)
     with ZipFile(package, mode="w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
         for name, data in payload.items():
             member = ZipInfo(name, date_time=dll_timestamp if name.endswith(".dll") else (2020, 1, 1, 0, 0, 0))

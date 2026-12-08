@@ -11,7 +11,7 @@ import tempfile
 import time
 from zipfile import ZipFile
 
-from release_notes import render
+from release_notes import package_name, render
 
 INSTALL_DLL = "BepInEx/plugins/LumaLens/LumaLens.dll"
 
@@ -60,12 +60,12 @@ def hash_file(path):
 
 
 def local_assets(path, tag, development):
-    zips = [f"LumaLens-{tag}.zip"]
+    zips = [package_name(tag, False)]
     if development:
-        zips.append(f"LumaLens-{tag}-dev.zip")
-    expected = {name for zip_name in zips for name in (zip_name, f"{zip_name}.sha256")}
+        zips.append(package_name(tag, True))
+    expected = [name for zip_name in zips for name in (zip_name, f"{zip_name}.sha256")]
     files = {file.name: file for file in path.iterdir() if file.is_file()}
-    if set(files) != expected:
+    if set(files) != set(expected):
         raise ValueError(f"Expected exactly {', '.join(sorted(expected))}. Found {', '.join(sorted(files))}.")
     for name in zips:
         checksum = files[f"{name}.sha256"].read_text(encoding="ascii").split()
@@ -76,9 +76,9 @@ def local_assets(path, tag, development):
             if len(members) != 3 or set(members) != {INSTALL_DLL, "README.txt", "LICENSE"} or archive.testzip():
                 raise ValueError(f"Unexpected or damaged installation ZIP {name}.")
             dll = archive.read(INSTALL_DLL)
-            if dll[:2] != b"MZ" or (b"CameraDiagnostics\0" in dll) != name.endswith("-dev.zip"):
+            if dll[:2] != b"MZ" or (b"CameraDiagnostics\0" in dll) != (name == package_name(tag, True)):
                 raise ValueError(f"Unexpected DLL or build flavor in {name}.")
-    return files
+    return {name: files[name] for name in expected}
 
 
 def verify_assets(release, files, repo, tag, allow_missing=False):
@@ -132,8 +132,10 @@ def publish(args):
         raise ValueError(f"Found an unrelated draft for {tag}; leaving it in place.")
     if args.historical and release["target_commitish"] != commit:
         raise ValueError(f"The draft for {tag} targets a different commit.")
-    for name in sorted(verify_assets(release, files, repo, tag, allow_missing=True)):
-        gh("release", "upload", tag, files[name], "--repo", repo)
+    missing = verify_assets(release, files, repo, tag, allow_missing=True)
+    for name, file in files.items():
+        if name in missing:
+            gh("release", "upload", tag, file, "--repo", repo)
     verify_assets(wait_for_release(repo, tag, assets=len(files)), files, repo, tag)
     check_tag(repo, tag, commit, allow_missing=args.historical)
 

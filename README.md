@@ -18,7 +18,7 @@ Luma Lens opens up the existing camera controls in **Luma Island**. Bring the ca
 - **A steady perspective through ordinary interactions.** Inventory, dialogue, and other compatible menus keep the view you chose.
 - **Adjustable keyboard and controller controls.** Rebind zoom, set its range and speed, and adjust the camera angles and framing from F1.
 
-The v1.0.6 pre-release introduces optional native camera handoffs for active fishing and building placement. See the release notes for gameplay validation status. [Release notes](https://github.com/dotnought/LumaLens/releases)
+Active fishing and building placement can hand the camera back to the game. The player’s orbit returns after the activity. [Release notes](https://github.com/dotnought/LumaLens/releases)
 
 ## Around the island
 
@@ -43,7 +43,7 @@ The v1.0.6 pre-release introduces optional native camera handoffs for active fis
 
 ## Download and install
 
-Choose the **consumer ZIP** from the latest stable release for ordinary play. **Pre-releases** give early access to changes still being validated in-game. Development ZIPs add profiling and incident capture. The full release archive includes older versions for rollback, their original assets, and SHA-256 checksums. [Latest stable release](https://github.com/dotnought/LumaLens/releases/latest) · [Release archive](https://github.com/dotnought/LumaLens/releases)
+Choose the **Consumer ZIP** from the latest stable release for ordinary play. Older stable releases use the standard ZIP filename. **Pre-releases** give early access to changes still being validated in-game. Development ZIPs add profiling and incident capture. The full release archive includes older versions for rollback, their original assets, and SHA-256 checksums. [Latest stable release](https://github.com/dotnought/LumaLens/releases/latest) · [Release archive](https://github.com/dotnought/LumaLens/releases)
 
 1. In Steam, right-click **Luma Island** and choose **Manage → Browse local files**.
 2. Extract **BepInEx 5.4.23.6 for Windows x64** beside the game EXE if you need BepInEx. Start and close the game once. [BepInEx download](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6)
@@ -67,7 +67,7 @@ The stable camera was confirmed in-game on **Luma Island 1.2.1.27737** for Windo
 
 ## Development
 
-The Development ZIP uses the same DLL path and player settings. From F1, enable verbose logging or profiling, or press **F8** to capture recent camera activity into `BepInEx/LumaLens-Captures/`. Tagging a version builds and verifies both packages and publishes a pre-release. [Diagnostic guide](docs/diagnostics.md) · [Maintainer guide](docs/maintaining.md)
+The Development ZIP uses the same DLL path and player settings. From F1, enable verbose logging or profiling. In current Development builds, sessions are recorded into `BepInEx/LumaLens-Sessions/` and **F8** adds a bookmark. Tagging a version builds and verifies both packages and publishes a pre-release. [Diagnostic guide](docs/diagnostics.md) · [Maintainer guide](docs/maintaining.md)
 
 ---
 

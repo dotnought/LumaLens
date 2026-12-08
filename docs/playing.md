@@ -10,7 +10,7 @@
 
 1. In the Steam Library, right-click **Luma Island** and select **Manage → Browse local files**.
 2. If you need BepInEx, download `BepInEx_win_x64_5.4.23.6.zip` from the link above and extract it beside the game EXE. Start and close the game once to initialize BepInEx.
-3. Download the consumer ZIP from [GitHub Releases](https://github.com/dotnought/LumaLens/releases), then extract it into the game folder. Merge the BepInEx folders. The DLL should be at `BepInEx/plugins/LumaLens/LumaLens.dll`.
+3. Download the Consumer ZIP (the standard ZIP on older releases) from [GitHub Releases](https://github.com/dotnought/LumaLens/releases), then extract it into the game folder. Merge the BepInEx folders. The DLL should be at `BepInEx/plugins/LumaLens/LumaLens.dll`.
 4. Launch the game, load a save, and tap or hold a zoom button. The camera uses the game's distance on first use and remembers your chosen zoom by default.
 
 ## Updating

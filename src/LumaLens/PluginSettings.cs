@@ -39,6 +39,8 @@ namespace LumaLens
         private readonly ConfigEntry<float> _lowest;
         private readonly ConfigEntry<float> _highest;
         internal readonly ConfigEntry<bool> DynamicObstructionAvoidance;
+        internal readonly ConfigEntry<bool> PredictiveCollisionAvoidance;
+        internal readonly ConfigEntry<float> DistanceInwardDuration;
         internal readonly ConfigEntry<float> DistanceRecoveryDuration;
         private readonly ConfigEntry<bool> _adaptivePivot;
         private readonly ConfigEntry<float> _maximumPivotHeight;
@@ -81,6 +83,10 @@ namespace LumaLens
             _highest = Number("Camera", "HighestAngle", 82f, 0f, 85f, "Steepest requested angle in degrees below horizontal.");
             DynamicObstructionAvoidance = file.Bind("Camera", "DynamicObstructionAvoidance", true,
                 "Bring the gameplay camera closer along the selected angle when solid scenery blocks its path.");
+            PredictiveCollisionAvoidance = file.Bind("Camera", "PredictiveCollisionAvoidance", true,
+                "Look ahead along the gameplay camera's motion and ease inward before a predicted obstruction.");
+            DistanceInwardDuration = Number("Camera", "DistanceInwardDuration", 0.12f, 0f, 1f,
+                "Seconds to ease most of the way toward an anticipated obstruction. Confirmed collisions always take effect immediately.");
             DistanceRecoveryDuration = Number("Camera", "DistanceRecoveryDuration", 0.25f, 0f, 2f,
                 "Seconds for the camera to recover most of its selected distance when a path clears. Zero restores distance immediately.");
             RestorePitch = file.Bind("Camera", "RestoreAfterScriptedCamera", true,

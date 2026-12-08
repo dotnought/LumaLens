@@ -18,7 +18,7 @@ Luma Lens extends Luma Island’s existing camera controls so you can look aroun
 
 ## Downloads
 
-Choose **`{{CONSUMER}}`** for ordinary play. The matching `.sha256` file verifies the ZIP. On Windows, run `Get-FileHash .\{{CONSUMER}} -Algorithm SHA256` in PowerShell and compare the result with the published checksum.
+**[Download the Consumer ZIP]({{CONSUMER_URL}})** · Recommended for ordinary play. On Windows, run `Get-FileHash .\{{CONSUMER}} -Algorithm SHA256` in PowerShell and compare the result with the matching published checksum.
 
 {{BUILD_FLAVORS}}
 

@@ -5,7 +5,7 @@
 1. Update `<Version>` in `src/LumaLens/LumaLens.csproj` and the BepInEx `Version` constant in `src/LumaLens/Plugin.cs`.
 2. Add a `## X.Y.Z` entry to [CHANGELOG.md](../CHANGELOG.md). Include `### What's New`, `### Compatibility`, and `### Known Issues`. Use the optional `### Features` or `### Configuration` sections only for details specific to that version.
 3. Commit the update, then run `git tag -a vX.Y.Z -m "Luma Lens vX.Y.Z"` and `git push origin vX.Y.Z`.
-4. GitHub Actions builds both DLLs, verifies them with the existing tests and Mono checks, generates the notes from the changelog and shared docs, and publishes the completed pre-release. Ordinary branch and PR runs upload CI artifacts.
+4. GitHub Actions builds both DLLs, verifies them with the existing tests and Mono checks, generates the notes from the changelog and shared docs, and publishes the completed pre-release. From v1.0.12 its files are `LumaLens-vX.Y.Z-Consumer.zip` and `LumaLens-vX.Y.Z-Development.zip`, each followed by its matching SHA-256 file. Ordinary branch and PR runs upload CI artifacts.
 5. After successful gameplay validation, edit the GitHub Release, clear **Set as a pre-release**, and select **Set as the latest release**. Keep older tags and assets available for rollback.
 
 The tag, project, and BepInEx versions must match. A rerun verifies assets against an existing release. It preserves the attached files and the release classification. If a published version needs a new binary, publish a new version. An unpublished draft can be resumed if its existing assets match the build.

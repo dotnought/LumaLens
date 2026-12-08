@@ -14,6 +14,8 @@ See the [installation guide](playing.md) for setup, controls, and access to F1 s
 | **Camera · ExpandedPitch** | On | Extend the vertical range of the existing orbit controls. The game still applies its sensitivity and inversion settings. |
 | **Camera · LowestAngle / HighestAngle** | 5° / 82° | Set manual orbit bounds in degrees below horizontal. Native collision and terrain can still affect the final angle. |
 | **Camera · DynamicObstructionAvoidance** | On | From v1.0.8, shorten gameplay distance along the current view near solid geometry. The selected zoom is kept for when the path clears. |
+| **Camera · PredictiveCollisionAvoidance** | On | From v1.0.12, look ahead along camera motion and ease inward for predicted obstructions. Turning it off restores v1.0.11 collision behavior. |
+| **Camera · DistanceInwardDuration** | 0.12 s | Time to ease most of the way toward a predicted limit. Zero applies prediction immediately. Actual collision always clamps immediately. |
 | **Camera · DistanceRecoveryDuration** | 0.25 s | From v1.0.8, control how quickly distance returns after an obstruction clears. Zero applies distance recovery immediately. |
 | **Camera · TerrainPitchStrength** | Legacy | From v1.0.8, this entry is hidden from F1 and has no effect. Native activities use the game’s terrain correction. |
 | **Camera · RestoreAfterScriptedCamera** | On | Restore the selected manual angle when the same local player and camera return to gameplay. Manual pitch preferences are limited to the running game. |

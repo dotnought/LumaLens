@@ -2,6 +2,22 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.12
+
+### What's New
+
+- Add motion-based camera feelers and damped inward movement before likely obstructions. The v1.0.11 collision solver still enforces actual contact immediately, and outward recovery uses the existing setting.
+- Add **PredictiveCollisionAvoidance** and **DistanceInwardDuration** in F1. Development diagnostics show the predicted limit alongside the hard limit and unmodified response.
+- Label new release assets **Consumer** and **Development**, with the recommended Consumer ZIP listed first.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. v1.0.11 is the gameplay-confirmed baseline. Existing URLs, binaries, and settings are preserved.
+
+### Known Issues
+
+Prediction depends on advance warning from camera motion. Sudden obstructions still require immediate correction. The predictive polish awaits live gameplay validation.
+
 ## 1.0.11
 
 ### What's New
@@ -15,7 +31,7 @@ For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23
 
 ### Known Issues
 
-Regression coverage models the recorded ground-level cases and simulated obstructions. Live Unity physics and gameplay still need confirmation. Navigation mesh metadata alone does not identify geometry that is safe to ignore. In a fully occupied or ambiguous interval the solver uses the available visibility bound, which can leave clipping in tight geometry. v1.0.5 remains the latest stable release.
+User gameplay confirmed the v1.0.11 dynamic collision and native activity handoffs. Navigation mesh metadata alone does not identify geometry that is safe to ignore. In a fully occupied or ambiguous interval the solver uses the available visibility bound, which can leave clipping in tight geometry. Close obstructions can cause immediate inward retraction.
 
 ## 1.0.10
 
