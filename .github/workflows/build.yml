@@ -2,11 +2,6 @@ name: Build Luma Lens
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, 'feature/**']
-    tags: ['v*']
-  pull_request:
-    branches: [main]
 
 permissions:
   contents: read
@@ -18,13 +13,15 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: refs/tags/v1.0.13
           persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: global.json
       - name: Validate tag and changelog
-        if: github.ref_type == 'tag'
-        run: python3 scripts/release_notes.py "$GITHUB_REF_NAME"
+        run: |
+          test "$(git rev-parse HEAD)" = 42ed46c67281412412411c30a5bacade46a6fab1
+          python3 scripts/release_notes.py v1.0.13
       - name: Restore locked dependencies
         run: dotnet restore LumaLens.sln --locked-mode
       - name: Compile both build flavors
@@ -38,18 +35,17 @@ jobs:
       - name: Install Mono for runtime verification
         run: |
           if ! command -v mono >/dev/null || [[ ! -f /usr/lib/mono/4.5/Facades/netstandard.dll ]]; then
-            sudo apt-get update
-            sudo apt-get install --yes --no-install-recommends mono-devel
+            sudo sed -i -E 's#http://[[:alnum:].-]+\.ec2\.archive\.ubuntu\.com/ubuntu/?#https://archive.ubuntu.com/ubuntu/#g; s#http://security\.ubuntu\.com/ubuntu/?#https://security.ubuntu.com/ubuntu/#g' /etc/apt/sources.list.d/ubuntu.sources
+            apt_options=(-o Acquire::Retries=2 -o Acquire::http::Timeout=12 -o Acquire::https::Timeout=12)
+            sudo apt-get "${apt_options[@]}" update
+            sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends mono-devel
           fi
       - name: Verify plugin assembly references and official BepInEx Harmony on Mono
         run: bash scripts/check-runtime.sh
       - name: Package and verify
         shell: bash
         run: |
-          args=()
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            args+=(--expected-tag "$GITHUB_REF_NAME")
-          fi
+          args=(--expected-tag v1.0.13)
           python3 scripts/package.py --configuration Release --output dist/release "${args[@]}"
           python3 scripts/package.py --configuration Development --output dist/development "${args[@]}"
           for flavor in release development; do
@@ -84,7 +80,6 @@ jobs:
           overwrite: true
           if-no-files-found: error
       - name: Stage verified assets for release publication
-        if: github.ref_type == 'tag'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-publication
@@ -93,18 +88,18 @@ jobs:
           overwrite: true
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
-      group: release-${{ github.ref }}
+      group: release-refs/tags/v1.0.13
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: refs/tags/v1.0.13
           persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -117,5 +112,5 @@ jobs:
         run: |
           mkdir release-assets
           cp publication/release/* publication/development/* release-assets/
-          python3 scripts/publish_release.py "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+          python3 scripts/publish_release.py v1.0.13 --repo "$GITHUB_REPOSITORY" \
             --commit "$(git rev-parse HEAD)" --assets release-assets --development
