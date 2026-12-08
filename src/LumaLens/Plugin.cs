@@ -14,7 +14,7 @@ namespace LumaLens
     {
         public const string Id = "io.github.dotnought.lumalens";
         public const string Name = "Luma Lens";
-        public const string Version = "1.0.8";
+        public const string Version = "1.0.9";
 #if LUMALENS_DEV
         internal const string BuildType = "Development";
 #else
@@ -27,6 +27,9 @@ namespace LumaLens
         private PreferenceFile? _file;
         private CameraRuntime? _runtime;
         private CameraPatches? _patches;
+#if LUMALENS_DEV
+        private CameraDiagnostics? _diagnostics;
+#endif
         private double _retryAt;
         private float _probeAt;
         private float _probeUntil;
@@ -37,6 +40,9 @@ namespace LumaLens
         {
             _mainThread = Environment.CurrentManagedThreadId;
             _settings = new PluginSettings(Config, Logger);
+#if LUMALENS_DEV
+            _diagnostics = new CameraDiagnostics(_settings, Logger, Config);
+#endif
             _file = new PreferenceFile(Path.Combine(Paths.ConfigPath, Id + ".zoom"), Logger);
             var saved = _settings.RememberZoom.Value ? _file.Read() : null;
             var initial = _settings.Zoom.SessionStart(_settings.RememberZoom.Value, saved);
@@ -50,6 +56,10 @@ namespace LumaLens
             SceneManager.activeSceneChanged += ActiveSceneChanged;
             SceneManager.sceneUnloaded += SceneUnloaded;
             OpenProbeWindow();
+#if LUMALENS_DEV
+            if (_diagnostics?.HasSession == true)
+                StartCoroutine(CaptureDisplayedFrames());
+#endif
         }
 
         private void Update()
@@ -68,12 +78,30 @@ namespace LumaLens
 
             GuardRuntime(enabledCheck: true);
 #if LUMALENS_DEV
-            _runtime?.DevelopmentTick();
+            _diagnostics?.Tick();
 #endif
             SavePreference(false);
         }
 
-        private void OnApplicationQuit() => SavePreference(true);
+        private void OnApplicationQuit()
+        {
+            SavePreference(true);
+#if LUMALENS_DEV
+            _diagnostics?.Close();
+#endif
+        }
+
+#if LUMALENS_DEV
+        private System.Collections.IEnumerator CaptureDisplayedFrames()
+        {
+            var end = new WaitForEndOfFrame();
+            while (_diagnostics?.HasSession == true)
+            {
+                yield return end;
+                _diagnostics?.CaptureDisplayedFrame();
+            }
+        }
+#endif
 
         private void OnDisable()
         {
@@ -87,7 +115,13 @@ namespace LumaLens
             _integrationAttempted = false;
         }
 
-        private void OnDestroy() => _settings?.Dispose();
+        private void OnDestroy()
+        {
+#if LUMALENS_DEV
+            _diagnostics?.Close();
+#endif
+            _settings?.Dispose();
+        }
 
         private void ActiveSceneChanged(Scene previous, Scene next) => NotifyScene(nameof(ActiveSceneChanged), next.name);
         private void SceneUnloaded(Scene scene) => NotifyScene(nameof(SceneUnloaded), scene.name);
@@ -179,7 +213,11 @@ namespace LumaLens
                     Logger.LogWarning($"Optional UI focus integration is unavailable: {error.Message}");
                 }
 
-                _runtime = new CameraRuntime(game, _settings!, Logger, _zoom!, input, ui, _mainThread);
+                _runtime = new CameraRuntime(game, _settings!, Logger, _zoom!, input, ui, _mainThread
+#if LUMALENS_DEV
+                    , _diagnostics!
+#endif
+                    );
                 _patches = new CameraPatches(game, _runtime, Logger);
                 _patches.Install(input != null);
             }

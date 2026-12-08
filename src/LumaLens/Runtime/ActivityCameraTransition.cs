@@ -291,6 +291,9 @@ namespace LumaLens.Runtime
             var transform = camera.transform;
             _shown = new Pose(transform.position, transform.rotation);
             Restore();
+#if LUMALENS_DEV
+            _diagnostics.Shown(camera, _shown.Value);
+#endif
         }
 
         internal void Restore()

@@ -60,6 +60,7 @@ namespace LumaLens.Runtime
         private Vector3 _effectivePosition;
         private bool _blocked;
         private float _nextClearanceEvent;
+        private float _lastLoggedClearance = float.NaN;
 #endif
         private bool _loggedUnknown;
         private bool _lastEnabled;
@@ -80,7 +81,11 @@ namespace LumaLens.Runtime
         private bool Preserve => _settings.PreserveInteractions.Value;
 
         internal CameraRuntime(GameCamera game, PluginSettings settings, ManualLogSource log, ZoomMotion zoom,
-            PairedButtons? input, UiGuard? ui, int mainThread)
+            PairedButtons? input, UiGuard? ui, int mainThread
+#if LUMALENS_DEV
+            , CameraDiagnostics diagnostics
+#endif
+            )
         {
             _game = game;
             _settings = settings;
@@ -91,7 +96,8 @@ namespace LumaLens.Runtime
             _mainThread = mainThread;
             _clearance = new CameraClearance();
 #if LUMALENS_DEV
-            _diagnostics = new CameraDiagnostics(settings, log, input);
+            _diagnostics = diagnostics;
+            _diagnostics.AttachInput(input);
 #endif
             _transition = new ActivityCameraTransition(log, _clearance
 #if LUMALENS_DEV
@@ -284,7 +290,11 @@ namespace LumaLens.Runtime
                 if (advance)
                     _lastCameraFrame = Time.frameCount;
 
-                _transition.Watch(ActivityEnabled || returnFromActivity || _transition.Blending ? _activeRenderer : null);
+                var watchRenderer = ActivityEnabled || returnFromActivity || _transition.Blending;
+#if LUMALENS_DEV
+                watchRenderer |= _diagnostics.HasSession;
+#endif
+                _transition.Watch(watchRenderer ? _activeRenderer : null);
                 if (_activePlayer != null)
                     _transition.TrackSubjects(_activePlayer.transform, target, _game.CollisionMask(camera));
 
@@ -582,15 +592,17 @@ namespace LumaLens.Runtime
                     _clearancePivot = pivot;
                     _desiredPosition = position;
                     _effectivePosition = transform.position;
-                    if (report.Blocked != _blocked)
+                    if (report.Blocked != _blocked || (report.Blocked &&
+                        Math.Abs(report.Safe - _lastLoggedClearance) > 0.8f))
                     {
                         _blocked = report.Blocked;
                         var now = Time.realtimeSinceStartup;
                         if (now >= _nextClearanceEvent)
                         {
-                            _nextClearanceEvent = now + 0.45f;
-                            _diagnostics.Focus(now, 0.3f);
-                            _diagnostics.Event($"Camera clearance {(_blocked ? "limited" : "released")}: {DescribeClearance()}", routine: true);
+                            _nextClearanceEvent = now + 0.6f;
+                            _lastLoggedClearance = report.Safe;
+                            _diagnostics.Focus(now, 1.5f);
+                            _diagnostics.Event($"Camera clearance {(_blocked ? "limited" : "released")}: {DescribeClearance()}");
                         }
                     }
                 }
@@ -800,9 +812,6 @@ namespace LumaLens.Runtime
         internal void Stop()
         {
             Suspend(false, nameof(Stop), "plugin stopped");
-#if LUMALENS_DEV
-            _diagnostics.Flush();
-#endif
         }
 
         private bool MenuHasInput(bool owned, bool proven)
@@ -986,7 +995,6 @@ namespace LumaLens.Runtime
         }
 
 #if LUMALENS_DEV
-        internal void DevelopmentTick() => _diagnostics.Tick();
 
         private void InspectState(object camera, Camera? renderer, Transform? target, CameraTargetStatus owner,
             (bool? fishing, bool? placing) flags, ViewUse use, string reason, bool tracking)
@@ -1025,27 +1033,26 @@ namespace LumaLens.Runtime
             {
                 var native = _game.ReadPerspective(camera, 0f, true, ContinuityYaw, ZoomPatched);
                 var use = _diagnosticState.use;
-                var actual = _transition.Displayed;
                 var nativePose = _diagnosticState.renderer != null
                     ? new Pose(_diagnosticState.renderer.transform.position, _diagnosticState.renderer.transform.rotation)
                     : (Pose?)null;
                 var projected = ProjectedSnapshot(native, use);
-                var overridesOrbit = use == ViewUse.Hold && _view.Projected is CameraPerspective held &&
-                    ((CameraMath.Finite(held.Pitch) && held.Pitch != native.Pitch) ||
-                     (CameraMath.Finite(held.Yaw) && held.Yaw != native.Yaw));
                 var targetPosition = _diagnosticState.target != null ? _diagnosticState.target.position : (Vector3?)null;
                 var detail = _diagnostics.Detailed(clock)
-                    ? $" {_game.ReadOrbitFields(camera)}, {_game.ReadSmoothing(camera)}, " +
-                      $"nativeView={DescribePose(nativePose, targetPosition)}, displayedPreviousFrame={DescribePose(actual, targetPosition)}."
+                    ? $",\"smoothing\":{DiagnosticJson.S(_game.ReadSmoothing(camera))},\"nativeFields\":{DiagnosticJson.S(_game.ReadOrbitFields(camera))}"
                     : "";
-                _diagnostics.Event($"Camera {use} ({_diagnosticState.reason}); native={Describe(native)}, modified={Describe(projected)}, " +
-                    $"saved={Describe(_view.Saved)}, nativePose={nativePose?.position}/{nativePose?.rotation}, " +
-                    $"rendered={actual?.position}/{actual?.rotation}, lastTrackingOrigin={_lastTrackingOrigin}, " +
-                    $"targetPosition={targetPosition}, zoom={_zoom.Current:F3}/{_zoom.Target:F3}, " +
-                    $"nativeOrbitOverride={overridesOrbit}, interventions=(orbit={use != ViewUse.Native && _view.Projected.HasValue}, " +
-                    $"distance={use != ViewUse.Native && ZoomPatched && !_inputFailed}, pitchLimits={use != ViewUse.Native && PitchPatched && _settings.ExpandedPitch.Value}, " +
-                    $"terrain={(use != ViewUse.Native && TerrainPatched ? "manual authority" : "native")}, " +
-                    $"trackingHold={use == ViewUse.Hold}, nextElevation={(use == ViewUse.Native ? 0f : SelectedElevation):F3}). {DescribeClearance()}{detail}", routine: true);
+                var view = nativePose is Pose pose ? $",\"cameraPosition\":{DiagnosticJson.V(pose.position)},\"cameraRotation\":{DiagnosticJson.Q(pose.rotation)}," +
+                    $"\"heading\":{DiagnosticJson.N(Mathf.Atan2((pose.rotation * Vector3.forward).x, (pose.rotation * Vector3.forward).z) * Mathf.Rad2Deg)}," +
+                    $"\"viewPitch\":{DiagnosticJson.N(FramingSettings.ViewingAngle((pose.rotation * Vector3.forward).x, (pose.rotation * Vector3.forward).y, (pose.rotation * Vector3.forward).z))}" : "";
+                _diagnostics.Record("camera", $"\"ownership\":{DiagnosticJson.S(use.ToString())},\"context\":{DiagnosticJson.S(_diagnosticState.context)}," +
+                    $"\"mode\":{DiagnosticJson.S(_diagnosticState.mode)},\"activity\":{DiagnosticJson.S(_nativeActivity.ToString())}," +
+                    $"\"owner\":{DiagnosticJson.S(Identity(_diagnosticState.player))},\"target\":{DiagnosticJson.S(Identity(_diagnosticState.target))}," +
+                    $"\"targetPosition\":{(targetPosition is Vector3 target ? DiagnosticJson.V(target) : "null")}," +
+                    $"\"selectedPitch\":{DiagnosticJson.N(CameraMath.Finite(_selectedPitch) ? _selectedPitch : projected?.Pitch ?? native.Pitch)}," +
+                    $"\"selectedYaw\":{DiagnosticJson.N(projected?.Yaw ?? native.Yaw)},\"rawBase\":{DiagnosticJson.N(_game.CanReadNativePitch ? _game.BaseAngle(camera) : float.NaN)}," +
+                    $"\"rawManual\":{DiagnosticJson.N(_game.CanReadNativePitch ? _game.Pitch(camera) : float.NaN)},\"rawTraced\":{DiagnosticJson.N(_game.CanReadNativePitch ? _game.Traced(camera) : float.NaN)}," +
+                    $"\"zoom\":{DiagnosticJson.N(_zoom.Current)},\"zoomTarget\":{DiagnosticJson.N(_zoom.Target)},\"adaptiveElevation\":{DiagnosticJson.N(use == ViewUse.Native ? 0 : SelectedElevation)}," +
+                    $"\"terrainOverride\":{(use != ViewUse.Native && TerrainPatched ? "true" : "false")}{view}{ClearanceFields()}{detail}");
             }
             catch (Exception error)
             {
@@ -1133,9 +1140,24 @@ namespace LumaLens.Runtime
             var collider = report.Collider != null
                 ? $"{Identity(report.Collider)}/layer {report.Collider.gameObject.layer}" : "none";
             return $"clearance={report.Reason}, mask=0x{report.Mask:X}, hit={collider}, hitDistance={report.HitDistance:F3}, " +
-                $"ignored={report.Ignored}, nearRadius={report.Radius:F3}, desired={report.Desired:F3}, safe={report.Safe:F3}, " +
+                $"ignored={report.Ignored}, nearPlane={report.Extent:F3}, desired={report.Desired:F3}, safe={report.Safe:F3}, " +
                 $"effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
                 $"desiredPosition={_desiredPosition:F3}, effectivePosition={_effectivePosition:F3}.";
+        }
+
+        private string ClearanceFields()
+        {
+            if (!(_clearanceReport is ClearanceReport report))
+                return "";
+            return $",\"clearance\":{{\"reason\":{DiagnosticJson.S(report.Reason)},\"mask\":{report.Mask}," +
+                $"\"collider\":{_diagnostics.ColliderId(report.Collider)},\"ignoredCollider\":{_diagnostics.ColliderId(report.IgnoredCollider)}," +
+                $"\"ignoredClass\":{DiagnosticJson.S(report.Ignored.ToString())},\"point\":{DiagnosticJson.V(report.Point)},\"normal\":{DiagnosticJson.V(report.Normal)}," +
+                $"\"contactDistance\":{DiagnosticJson.N(report.HitDistance)},\"near\":{DiagnosticJson.N(report.Near)}," +
+                $"\"boxCenter\":{DiagnosticJson.V(report.Center)},\"probeStart\":{DiagnosticJson.V(report.ProbeStart)},\"probeLength\":{DiagnosticJson.N(report.ProbeLength)}," +
+                $"\"halfExtents\":{DiagnosticJson.V(report.Extent)},\"rotation\":{DiagnosticJson.Q(report.Rotation)}," +
+                $"\"pivot\":{DiagnosticJson.V(_clearancePivot)},\"desiredPosition\":{DiagnosticJson.V(_desiredPosition)},\"effectivePosition\":{DiagnosticJson.V(_effectivePosition)}," +
+                $"\"desired\":{DiagnosticJson.N(report.Desired)},\"safe\":{DiagnosticJson.N(report.Safe)},\"effective\":{DiagnosticJson.N(report.Effective)}," +
+                $"\"recovering\":{(report.Recovering ? "true" : "false")}}}";
         }
 
         private CameraPerspective? ProjectedSnapshot(CameraPerspective native, ViewUse use)

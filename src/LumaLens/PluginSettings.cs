@@ -24,6 +24,9 @@ namespace LumaLens
         internal readonly ConfigEntry<bool> ProfileCamera;
         internal readonly ConfigEntry<bool> CaptureCameraHistory;
         internal readonly ConfigEntry<string> CameraCaptureKey;
+        internal readonly ConfigEntry<bool> CaptureVisuals;
+        internal readonly ConfigEntry<float> CaptureVisualMiB;
+        internal readonly ConfigEntry<float> CaptureVisualWidth;
 #endif
         internal readonly ConfigEntry<bool> Reset;
         private readonly ConfigEntry<float> _minimum;
@@ -56,9 +59,12 @@ namespace LumaLens
             RememberZoom = file.Bind("General", "RememberZoom", true, "Remember the selected distance multiplier when leaving the game.");
 #if LUMALENS_DEV
             Verbose = file.Bind("General", "VerboseDiagnostics", false, "Log camera state and changes in eligibility.");
-            ProfileCamera = file.Bind("Development", "ProfileCamera", false, "Report hook counts and time spent inside Luma Lens every five seconds.");
-            CaptureCameraHistory = file.Bind("Development", "CaptureCameraHistory", true, "Keep short rolling camera history in memory for incident capture.");
-            CameraCaptureKey = file.Bind("Development", "CameraCaptureKey", "<Keyboard>/f8", "Input System keyboard button path for capturing recent camera history.");
+            ProfileCamera = file.Bind("Development", "ProfileCamera", true, "Report hook counts and time spent inside Luma Lens every five seconds.");
+            CaptureCameraHistory = file.Bind("Development", "CaptureCameraHistory", true, "Continuously record local camera diagnostics for this session. Nothing is uploaded.");
+            CameraCaptureKey = file.Bind("Development", "CameraCaptureKey", "<Keyboard>/f8", "Input System keyboard button path for bookmarking this diagnostic session.");
+            CaptureVisuals = file.Bind("Development", "CaptureVisuals", true, "Record downscaled gameplay frames locally when asynchronous GPU readback is available.");
+            CaptureVisualMiB = Number("Development", "CaptureVisualMiB", 512f, 0f, 4096f, "Per-session visual disk budget in MiB, read at launch.");
+            CaptureVisualWidth = Number("Development", "CaptureVisualWidth", 854f, 320f, 1280f, "Maximum recorded frame width in pixels.");
 #endif
             Reset = file.Bind("General", "ResetZoomNow", false, "Set to true to return to the preferred distance. This setting clears itself.");
 

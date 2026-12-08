@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net472</TargetFramework>
-    <Version>1.0.8</Version>
+    <Version>1.0.9</Version>
     <Configurations>Debug;Release;Development</Configurations>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
@@ -9,6 +9,11 @@
     <DefineConstants>$(DefineConstants);LUMALENS_DEV</DefineConstants>
     <Optimize>true</Optimize>
   </PropertyGroup>
+  <ItemGroup Condition="'$(Configuration)' == 'Development'">
+    <EmbeddedResource Include="Development/SessionViewer.html" LogicalName="LumaLens.SessionViewer.html" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="BepInEx.Core" Version="[5.4.21]" PrivateAssets="all" />
     <PackageReference Include="HarmonyX" Version="[2.9.0]" PrivateAssets="all" />

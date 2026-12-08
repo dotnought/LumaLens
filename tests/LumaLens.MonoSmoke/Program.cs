@@ -19,6 +19,11 @@ namespace LumaLens.MonoSmoke
             "mscorlib", "System", "System.Core", "BepInEx", "0Harmony", "UnityEngine.CoreModule", "UnityEngine.PhysicsModule"
         };
 
+        private static readonly HashSet<string> DevelopmentReferences = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "System.IO.Compression", "System.IO.Compression.FileSystem", "UnityEngine.ScreenCaptureModule", "UnityEngine.ImageConversionModule"
+        };
+
         private static bool _finalized;
 
         private static int Main(string[] args)
@@ -51,7 +56,9 @@ namespace LumaLens.MonoSmoke
             foreach (var reference in module.AssemblyReferences)
                 Console.WriteLine($"Plugin references {reference.FullName}");
 
-            var unexpected = module.AssemblyReferences.Where(reference => !AllowedReferences.Contains(reference.Name))
+            var development = flavor == "Development";
+            var unexpected = module.AssemblyReferences.Where(reference => !AllowedReferences.Contains(reference.Name) &&
+                !(development && DevelopmentReferences.Contains(reference.Name)))
                 .Select(reference => reference.Name).ToArray();
             Require(unexpected.Length == 0, $"Unexpected plugin assembly references: {string.Join(", ", unexpected)}.");
             var framework = definition.CustomAttributes.Single(attribute =>
@@ -64,15 +71,18 @@ namespace LumaLens.MonoSmoke
             Require((string)metadata.ConstructorArguments[0].Value == "io.github.dotnought.lumalens" &&
                 (string)metadata.ConstructorArguments[2].Value == definition.Name.Version.ToString(3),
                 "The BepInEx plugin GUID and plugin/assembly versions must match the installation contract.");
-            var development = flavor == "Development";
             Require(development || flavor == "Release", $"Unknown build flavor {flavor}.");
             Require((string)plugin.Fields.Single(field => field.Name == "BuildType").Constant == flavor &&
                 (module.GetType("LumaLens.Runtime.CameraDiagnostics") != null) == development &&
                 module.GetType("LumaLens.PluginSettings").Fields.Any(field => field.Name == "CameraCaptureKey") == development &&
                 module.GetType("LumaLens.Runtime.CameraPatches").Methods.Any(method => method.Name == "ReportNativeWriters") == development,
                 $"Unexpected diagnostic content in the {flavor} build.");
+            Require((module.GetType("LumaLens.Runtime.DiagnosticSession") != null) == development &&
+                (module.GetType("LumaLens.Runtime.SessionVisuals") != null) == development &&
+                module.Resources.Any(resource => resource.Name == "LumaLens.SessionViewer.html") == development,
+                $"{flavor} has the wrong session recorder or viewer contents.");
             var settings = module.GetType("LumaLens.PluginSettings");
-            foreach (var key in new[] { "Verbose", "ProfileCamera", "CaptureCameraHistory", "CameraCaptureKey" })
+            foreach (var key in new[] { "Verbose", "ProfileCamera", "CaptureCameraHistory", "CameraCaptureKey", "CaptureVisuals", "CaptureVisualMiB", "CaptureVisualWidth" })
                 Require(settings.Fields.Any(field => field.Name == key) == development, $"Unexpected {key} setting in {flavor}.");
             var debugging = definition.CustomAttributes.SingleOrDefault(attribute =>
                 attribute.AttributeType.FullName == "System.Diagnostics.DebuggableAttribute");

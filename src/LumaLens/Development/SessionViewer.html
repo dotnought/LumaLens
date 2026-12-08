@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Luma Lens Session Inspector</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#13201d;color:#f2efe6;font:15px system-ui}
+main{max-width:1500px;margin:auto;padding:24px}
+h1{font-size:1.65rem;margin:0 0 16px}
+p{margin:8px 0}
+label,button,select{font:inherit}
+fieldset{border:1px solid #567067;margin:14px 0;padding:12px}
+input[type=range]{width:min(100%,650px)}
+.layout{display:grid;grid-template-columns:3fr 2fr;gap:16px}
+section{min-width:0}
+img,canvas{display:block;width:100%;background:#0a100e;border:1px solid #567067}
+img{min-height:100px;object-fit:contain}
+img[hidden]{display:none}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0a100e;padding:14px;margin:8px 0;max-height:350px;overflow:auto}
+button,select,input{accent-color:#9acaaf}
+small{color:#b9cfc6}
+@media(max-width:850px){.layout{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<h1>Luma Lens Session Inspector</h1>
+<p><label>Select the session folder <input id="folder" type="file" webkitdirectory multiple></label></p>
+<p id="status" role="status">Open a local session folder, or extract a share ZIP and select its folder.</p>
+<fieldset>
+<label>Timeline segment <select id="segment"></select></label>
+<label>Event <select id="events"><option value="">Choose an event</option></select></label>
+<p><button id="prev">Previous</button> <button id="next">Next</button>
+<input id="position" type="range" min="0" max="0" value="0" aria-label="Timeline position"> <output id="time"></output></p>
+</fieldset>
+<div class="layout">
+<section>
+<img id="image" hidden alt="Gameplay recorded from this session">
+<p id="imageInfo"></p>
+<label><input id="flip" type="checkbox"> Flip image vertically</label>
+<p><a id="save" hidden download>Save this frame</a></p>
+<h2>Telemetry</h2><pre id="data"></pre>
+</section>
+<section>
+<canvas id="space" width="720" height="610" aria-label="Top and side projections of camera collision geometry"></canvas>
+<small>Gold: desired camera. Green: effective camera. Blue: near-plane query. Pink: collider bounds. Red: sampled contact and normal.</small>
+<h2>Collider metadata</h2><pre id="collider"></pre>
+</section>
+</div>
+</main>
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const files = new Map();
+let chunks=[], starts=new Map(), rows=[], cameras=[], visuals=[], current=0, url="", selection=0, loadId=0;
+const read = async path => files.has(path) ? files.get(path).text() : "";
+function parse(text) {
+  return text.split("
+").filter(Boolean).flatMap(line => {
+    try {return [JSON.parse(line)]} catch {return []}
+  });
+}
+const byTime = (a,b) => a.t-b.t;
+function nearest(list,t) {
+  return list.reduce((best,row) => !best || Math.abs(row.t-t)<Math.abs(best.t-t) ? row : best, null);
+}
+async function start() {
+  files.clear(); starts.clear(); loadId++;
+  for (const file of el("folder").files) {
+    const path=file.webkitRelativePath.split("/").slice(1).join("/");
+    files.set(path,file);
+  }
+  chunks=[...files.keys()].filter(x=>/^timeline/d+.ndjson$/.test(x)).sort();
+  el("segment").replaceChildren(...chunks.map((x,i)=>new Option(x,i)));
+  const manifest=parse(await read("session.json"))[0];
+  const summary=parse(await read("summary.json"))[0];
+  el("status").textContent=manifest ? `Luma Lens ${manifest.version} · ${manifest.utc} · ${chunks.length} segments · ${summary?.state ?? "in-progress or interrupted"}` : "No session manifest found.";
+  const events=parse(await read("events.ndjson"));
+  el("events").replaceChildren(new Option("Choose an event",""),...events.map(r=>new Option(`${r.t?.toFixed(2)}s · ${r.message ?? r.reason ?? r.type}`,r.t)));
+  if(chunks.length) await load(0);
+}
+async function first(i) {
+  if (!starts.has(i)) {
+    const file=files.get(chunks[i]);
+    starts.set(i,parse((await file.slice(0,8192).text()).split("
+")[0])[0]?.t ?? 0);
+  }
+  return starts.get(i);
+}
+async function load(i,t) {
+  if(i<0||i>=chunks.length) return;
+  const token=++loadId;
+  const lines=parse(await read(chunks[i])).sort(byTime);
+  if(token!==loadId) return;
+  current=i; rows=lines; el("segment").value=i;
+  cameras=rows.filter(r=>r.type==="camera");
+  visuals=rows.filter(r=>r.type==="image" && files.has(r.path));
+  const slider=el("position");
+  slider.max=Math.max(0,rows.length-1);
+  slider.value=t===undefined ? 0 : rows.indexOf(nearest(rows,t));
+  await show();
+}
+async function goTo(t) {
+  let low=0,high=chunks.length-1;
+  while(low<high) {
+    const mid=Math.ceil((low+high)/2);
+    if(await first(mid)<=t) low=mid; else high=mid-1;
+  }
+  await load(low,t);
+}
+async function show() {
+  const token=++selection;
+  const row=rows[Number(el("position").value)];
+  if(!row) return;
+  const camera=row.type==="camera" ? row : nearest(cameras,row.t);
+  const image=row.type==="image" ? row : nearest(visuals,row.t);
+  el("time").value=`${row.t.toFixed(3)} s · frame ${row.frame}`;
+  el("data").textContent=JSON.stringify(row===camera ? row : {row,nearestCamera:camera},null,2);
+  if(url) URL.revokeObjectURL(url);
+  const img=el("image"),save=el("save");
+  url=image&&files.has(image.path)?URL.createObjectURL(files.get(image.path)):"";
+  img.hidden=save.hidden=!url;
+  if(url) {img.src=url;save.href=url;save.download=image.path.split("/").pop()}
+  el("imageInfo").textContent=url?`Source frame ${image.frame} · ${image.t.toFixed(3)} s · telemetry frame ${image.telemetryFrame} · ${image.displayCamera}`:"This segment has no local image at the selected time.";
+  const id=camera?.clearance?.collider || camera?.clearance?.ignoredCollider;
+  const collider=id ? parse(await read(`colliders/${id}.json`))[0] ?? rows.find(r=>r.type==="collider"&&r.id===id) : null;
+  if(token!==selection) return;
+  el("collider").textContent=collider?JSON.stringify(collider,null,2):id?`Collider ${id} has no separate metadata in this folder.`:"No collider at this sample.";
+  draw(camera,collider);
+}
+const corner=(q,v)=>{
+  if(!q) return v;
+  const [x,y,z,w]=q,[a,b,c]=v;
+  const tx=2*(y*c-z*b),ty=2*(z*a-x*c),tz=2*(x*b-y*a);
+  return [a+w*tx+y*tz-z*ty,b+w*ty+z*tx-x*tz,c+w*tz+x*ty-y*tx];
+};
+function draw(camera,collider) {
+  const canvas=el("space"),ctx=canvas.getContext("2d"),c=camera?.clearance;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.font="17px system-ui";
+  if(!c) {ctx.fillStyle="#b9cfc6";ctx.fillText("No gameplay clearance sample",20,32);return}
+  const boxes=[];
+  if(c.boxCenter&&c.halfExtents) boxes.push([c.probeStart ?? c.boxCenter,c.halfExtents,c.rotation,"#6fafed"]);
+  if(collider?.boundsCenter) boxes.push([collider.boundsCenter,collider.boundsSize.map(v=>v/2),null,"#ea95d0"]);
+  const markers=[[c.pivot,"#eee"],[c.desiredPosition,"#f4cb72"],[c.effectivePosition,"#85e4a9"],[c.collider&&c.normal?.some(n=>n) ? c.point : null,"#f27a73"]].filter(([v])=>v?.every(Number.isFinite));
+  for(const [axes,y,title] of [[[0,2],0,"Top (XZ)"],[[0,1],305,"Side (XY)"]]) {
+    const pts=markers.map(m=>m[0]);
+    const edges=boxes.map(([center,ext,rotation,color])=>{
+      const corners=Array.from({length:8},(_,n)=>corner(rotation,ext.map((e,i)=>n&(1<<i)?e:-e)).map((v,i)=>v+center[i]));
+      pts.push(...corners); return [corners,color];
+    });
+    if(!pts.length) continue;
+    const middle=axes.map(i=>(Math.min(...pts.map(v=>v[i]))+Math.max(...pts.map(v=>v[i])))/2);
+    const scale=Math.min(650/Math.max(1,Math.max(...pts.map(v=>Math.abs(v[axes[0]]-middle[0])))*2),
+      245/Math.max(1,Math.max(...pts.map(v=>Math.abs(v[axes[1]]-middle[1])))*2));
+    const map=p=>[360+(p[axes[0]]-middle[0])*scale,y+165-(p[axes[1]]-middle[1])*scale];
+    const line=(a,b,color)=>{ctx.strokeStyle=color;ctx.beginPath();ctx.moveTo(...map(a));ctx.lineTo(...map(b));ctx.stroke()};
+    ctx.fillStyle="#b9cfc6";ctx.fillText(title,17,y+24);
+    edges.forEach(([corners,color])=>corners.forEach((p,j)=>[1,2,4].filter(bit=>!(j&bit)).forEach(bit=>line(p,corners[j|bit],color))));
+    if(c.pivot&&c.desiredPosition) line(c.pivot,c.desiredPosition,"#f4cb72");
+    if(c.pivot&&c.effectivePosition) line(c.pivot,c.effectivePosition,"#85e4a9");
+    if(c.collider&&c.point&&c.normal?.some(n=>n)) line(c.point,c.point.map((v,i)=>v+c.normal[i]*0.5),"#f27a73");
+    markers.forEach(([p,color])=>{ctx.fillStyle=color;ctx.beginPath();ctx.arc(...map(p),5,0,Math.PI*2);ctx.fill()});
+  }
+}
+el("folder").onchange=start;
+el("segment").onchange=e=>load(Number(e.target.value));
+el("events").onchange=e=>{if(e.target.value) goTo(Number(e.target.value))};
+el("position").oninput=show;
+el("flip").onchange=e=>el("image").style.transform=e.target.checked?"scaleY(-1)":"";
+el("prev").onclick=()=>load(current-1);
+el("next").onclick=()=>load(current+1);
+</script></body></html>

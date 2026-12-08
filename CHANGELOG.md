@@ -2,6 +2,22 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.9
+
+### What's New
+
+- Replace the gameplay clearance sphere with a thin, oriented near-plane sweep and a separate eye ray. Width, height, depth, and lens shift follow the current projection. Obstacle response still changes only temporary distance and retains the selected zoom.
+- Check whether initial overlaps can be escaped along a verified separating direction. Link marked see-through renderers to tightly contained collision proxies. Keep the v1.0.8 native handoff sweep and classification.
+- The Development build records sessions automatically with structured telemetry, collider geometry or bounds, and asynchronous gameplay images when supported. F8 adds an optional bookmark. A local timeline viewer and compact text-first share export accompany the recording.
+
+### Compatibility
+
+Built against the inspected AzureValley module from Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and verified against BepInEx 5.4.23.6. v1.0.8 gameplay and fishing handoffs were confirmed in-game. v1.0.9 retains the native handoff pipeline.
+
+### Known Issues
+
+The supplied assemblies do not establish whether the reported named colliders are invisible movement or navigation proxies. Unverified colliders remain solid and the Development recorder collects their geometry and renderer evidence. Combined colliders without a verified renderer association may still trigger retraction. Tight initial overlaps can still require short distances. The new clearance and GPU capture await in-game validation. v1.0.5 remains the latest stable release.
+
 ## 1.0.8
 
 ### What's New

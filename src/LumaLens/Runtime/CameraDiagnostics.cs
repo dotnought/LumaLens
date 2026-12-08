@@ -1,6 +1,9 @@
 #if LUMALENS_DEV
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
+using System.Linq;
+using BepInEx.Configuration;
 using System.IO;
 using BepInEx;
 using BepInEx.Logging;
@@ -15,63 +18,88 @@ namespace LumaLens.Runtime
 
     internal sealed class CameraDiagnostics
     {
-        private const int Capacity = 512;
-        private const float PostCaptureSeconds = 2f;
         private static readonly string[] HookNames = Enum.GetNames(typeof(CameraHook));
-        private readonly string[] _history = new string[Capacity];
         private readonly long[] _calls = new long[HookNames.Length];
         private readonly long[] _ticks = new long[HookNames.Length];
         private readonly PluginSettings _settings;
         private readonly ManualLogSource _log;
-        private readonly PairedButtons? _input;
+        private PairedButtons? _input;
+        private DiagnosticSession? _session;
+        private SessionVisuals? _visuals;
+        private readonly ConfigFile _config;
+        private readonly Dictionary<int, (Collider collider, int id)> _colliders = new Dictionary<int, (Collider, int)>();
+        private int _colliderSequence;
+        private int _displayedFrame = -1;
+        private int _lastCameraFrame = -1;
+        private Pose? _displayed;
+        private string _displayCamera = "unavailable";
+        private float _lastFov;
+        private float _lastAspect;
+        private float _lastNear;
+        private Matrix4x4 _lastProjection;
         private readonly int _thread = Environment.CurrentManagedThreadId;
-        private int _write;
-        private int _count;
         private int _depth;
         private long _total;
         private long _peak;
         private long _spans;
         private float _profileAt;
         private float _sampleAt;
-        private float? _saveAt;
         private bool _inputFailed;
-        private bool _capturing;
         private bool _profile;
         private float _detailUntil;
         private float _nextAutoCapture;
-        private int _lastDetailFrame = -1;
-        internal bool Active => _capturing || Verbose || _profile;
+        internal bool Active => _session?.Active == true || Verbose || _profile;
         private bool Verbose => _settings.Verbose.Value;
 
-        internal CameraDiagnostics(PluginSettings settings, ManualLogSource log, PairedButtons? input)
+        internal CameraDiagnostics(PluginSettings settings, ManualLogSource log, ConfigFile config)
         {
             _settings = settings;
             _log = log;
-            _input = input;
+            _config = config;
+            if (!settings.CaptureCameraHistory.Value)
+                return;
+            try
+            {
+                var manifest = $"{{\"version\":{DiagnosticJson.S(Plugin.Version)},\"game\":{DiagnosticJson.S(Application.productName)},\"" +
+                    $"gameVersion\":{DiagnosticJson.S(Application.version)},\"unity\":{DiagnosticJson.S(Application.unityVersion)}," +
+                    $"\"utc\":{DiagnosticJson.S(DateTime.UtcNow.ToString("O"))},\"realtime\":{DiagnosticJson.N(Time.realtimeSinceStartup)}}}";
+                _session = new DiagnosticSession(Path.Combine(Paths.BepInExRootPath, "LumaLens-Sessions"),
+                    (int)settings.CaptureVisualMiB.Value, manifest);
+                _visuals = new SessionVisuals(_session);
+                config.SettingChanged += SettingsChanged;
+                config.ConfigReloaded += SettingsChanged;
+                log.LogEvent += RelevantLog;
+                SnapshotSettings();
+            }
+            catch (Exception error)
+            {
+                _log.LogWarning($"Luma Lens could not start a diagnostic session: {error.Message}");
+            }
         }
+
+        internal bool HasSession => _session?.Active == true;
+
+        internal void AttachInput(PairedButtons? input) => _input = input;
 
         internal bool Detailed(float now) => Active && now < _detailUntil;
 
-        internal void Focus(float now, float duration = 0.65f)
+        internal void Focus(float now, float duration = 1.5f)
         {
-            if (Active)
-                _detailUntil = Math.Max(_detailUntil, now + duration);
+            if (!Active)
+                return;
+            if (now >= _detailUntil)
+            {
+                _visuals?.Prioritize(now);
+                _sampleAt = now;
+            }
+            _detailUntil = Math.Max(_detailUntil, now + duration);
         }
 
         internal bool SampleDue(float now)
         {
-            if (!Active)
+            if (!Active || (now < _sampleAt && !(_settings.CaptureVisuals.Value && _visuals?.Due(now) == true)))
                 return false;
-            if (Detailed(now))
-            {
-                if (_lastDetailFrame == Time.frameCount)
-                    return false;
-                _lastDetailFrame = Time.frameCount;
-                return true;
-            }
-            if (now < _sampleAt)
-                return false;
-            _sampleAt = now + 0.25f;
+            _sampleAt = now + (Detailed(now) ? 0.055f : 0.125f);
             return true;
         }
 
@@ -79,93 +107,149 @@ namespace LumaLens.Runtime
         {
             if (!Active || now < _nextAutoCapture)
                 return;
-            _nextAutoCapture = now + 12f;
-            Focus(now);
+            _nextAutoCapture = now + 4f;
+            Focus(now, 2f);
             Event($"Large heading change ({source}): {degrees:F1}° in one frame.");
-            if (_capturing && !_saveAt.HasValue)
-                _saveAt = now + 0.8f;
         }
 
         internal void Event(string message, bool routine = false)
         {
-            if (_capturing || _saveAt.HasValue)
-            {
-                _history[_write] = FormattableString.Invariant($"[{Time.realtimeSinceStartup:F3}s f{Time.frameCount}] {message}");
-                _write = (_write + 1) % Capacity;
-                _count = Math.Min(_count + 1, Capacity);
-            }
-
+            if (_session != null)
+                Record(routine ? "detail" : "event", "\"message\":" + DiagnosticJson.S(message), !routine);
             if (Verbose && !routine)
                 _log.LogInfo(message);
+        }
+
+        internal void Record(string kind, string fields, bool index = false, int colliderId = 0)
+        {
+            var frame = Time.frameCount;
+            if (kind == "camera")
+                _lastCameraFrame = frame;
+            _session?.Record(kind, fields, frame, Time.realtimeSinceStartup, index, colliderId);
+        }
+
+        internal void Shown(Camera camera, Pose pose)
+        {
+            if (!HasSession)
+                return;
+            var fov = camera.fieldOfView;
+            var aspect = camera.aspect;
+            var near = camera.nearClipPlane;
+            var projection = camera.nonJitteredProjectionMatrix;
+            if (Math.Abs(fov - _lastFov) > 0.5f || Math.Abs(aspect - _lastAspect) > 0.01f || Math.Abs(near - _lastNear) > 0.005f ||
+                Math.Abs(projection.m02 - _lastProjection.m02) > 0.003f || Math.Abs(projection.m12 - _lastProjection.m12) > 0.003f)
+            {
+                (_lastFov, _lastAspect, _lastNear, _lastProjection) = (fov, aspect, near, projection);
+                Focus(Time.realtimeSinceStartup);
+                Record("projection", $"\"fov\":{DiagnosticJson.N(fov)},\"aspect\":{DiagnosticJson.N(aspect)},\"near\":{DiagnosticJson.N(near)}," +
+                    $"\"viewport\":[{camera.pixelWidth},{camera.pixelHeight}],\"matrix\":[{string.Join(",", Enumerable.Range(0, 16).Select(i => DiagnosticJson.N(projection[i])))}]", true);
+            }
+            if (_displayedFrame != Time.frameCount)
+                _displayCamera = camera.name;
+            _displayedFrame = Time.frameCount;
+            _displayed = pose;
+        }
+
+        internal void CaptureDisplayedFrame()
+        {
+            if (!_settings.CaptureVisuals.Value || _visuals == null || !HasSession)
+                return;
+            var frame = Time.frameCount;
+            var now = Time.realtimeSinceStartup;
+            var known = _displayedFrame == frame;
+            _visuals.Capture(frame, now, _lastCameraFrame, known ? _displayed : null, known ? _displayCamera : "unverified screen",
+                Detailed(now), (int)_settings.CaptureVisualWidth.Value);
+        }
+
+        internal int ColliderId(Collider? collider)
+        {
+            if (!HasSession || collider == null)
+                return 0;
+            var key = collider.GetInstanceID();
+            if (_colliders.TryGetValue(key, out var known) && ReferenceEquals(known.collider, collider))
+                return known.id;
+            if (_colliders.Count >= 4096)
+                return 0;
+
+            var id = ++_colliderSequence;
+            _colliders[key] = (collider, id);
+            var parts = new List<string>(8);
+            for (var node = collider.transform; node != null && parts.Count < 8; node = node.parent)
+                parts.Add(node.name);
+            parts.Reverse();
+            var bounds = collider.bounds;
+            var transform = collider.transform;
+            var renderer = collider.GetComponent<Renderer>() ?? transform.parent?.GetComponent<Renderer>();
+            var materials = renderer != null ? renderer.sharedMaterials.Take(6).Select(x => x != null ? x.shader.name : "") : Array.Empty<string>();
+            var components = collider.GetComponents<Component>().Where(x => x != null).Take(16).Select(x => x.GetType().Name);
+            var shape = collider switch
+            {
+                BoxCollider box => $"\"primitive\":\"box\",\"center\":{DiagnosticJson.V(box.center)},\"size\":{DiagnosticJson.V(box.size)}",
+                SphereCollider sphere => $"\"primitive\":\"sphere\",\"center\":{DiagnosticJson.V(sphere.center)},\"radius\":{DiagnosticJson.N(sphere.radius)}",
+                CapsuleCollider capsule => $"\"primitive\":\"capsule\",\"center\":{DiagnosticJson.V(capsule.center)},\"axis\":{capsule.direction},\"radius\":{DiagnosticJson.N(capsule.radius)},\"height\":{DiagnosticJson.N(capsule.height)}",
+                _ => "\"primitive\":\"bounds only\""
+            };
+            Record("collider", $"\"id\":{id},\"kind\":{DiagnosticJson.S(collider.GetType().Name)},\"path\":{DiagnosticJson.S(string.Join("/", parts))}," +
+                $"\"layer\":{collider.gameObject.layer},\"layerName\":{DiagnosticJson.S(LayerMask.LayerToName(collider.gameObject.layer))}," +
+                $"\"boundsCenter\":{DiagnosticJson.V(bounds.center)},\"boundsSize\":{DiagnosticJson.V(bounds.size)}," +
+                $"\"position\":{DiagnosticJson.V(transform.position)},\"rotation\":{DiagnosticJson.Q(transform.rotation)},\"scale\":{DiagnosticJson.V(transform.lossyScale)}," +
+                $"\"renderer\":{DiagnosticJson.S(renderer != null ? renderer.name : null)},\"shaders\":[{string.Join(",", materials.Select(DiagnosticJson.S))}]," +
+                $"\"components\":[{string.Join(",", components.Select(DiagnosticJson.S))}],{shape}", colliderId: id);
+            return id;
         }
 
         internal void Tick()
         {
             var now = Time.realtimeSinceStartup;
-            if (_capturing && !_settings.CaptureCameraHistory.Value && !_saveAt.HasValue)
-                ClearHistory();
-            _capturing = _settings.CaptureCameraHistory.Value;
             if (_profile != _settings.ProfileCamera.Value)
             {
                 _profile = _settings.ProfileCamera.Value;
                 ResetProfile(now);
             }
-
-            if (_capturing && !_inputFailed && _input != null && Application.isFocused)
+            if (HasSession && !_inputFailed && _input != null && Application.isFocused)
             {
                 try
                 {
-                    if (_input.CapturePressed(_settings.CameraCaptureKey.Value) && !_saveAt.HasValue)
+                    if (_input.CapturePressed(_settings.CameraCaptureKey.Value))
                     {
-                        Event("Incident capture triggered.");
-                        _saveAt = now + PostCaptureSeconds;
+                        Focus(now, 2f);
+                        Record("bookmark", "\"message\":\"Manual bookmark\"", true);
                     }
                 }
                 catch (Exception error)
                 {
                     _inputFailed = true;
-                    _log.LogWarning($"Development capture hotkey unavailable: {error.Message}");
+                    _log.LogWarning($"Development bookmark unavailable: {error.Message}");
                 }
             }
-
             if (_profile && now >= _profileAt)
                 ReportProfile(now);
-            if (_saveAt.HasValue && now >= _saveAt.Value)
-                SaveCapture();
         }
 
-        internal void Flush()
+        internal void Close()
         {
-            if (_saveAt.HasValue)
-                SaveCapture();
+            _config.SettingChanged -= SettingsChanged;
+            _config.ConfigReloaded -= SettingsChanged;
+            _log.LogEvent -= RelevantLog;
+            _visuals?.Close();
+            _session?.Close();
         }
 
-        private void ClearHistory()
+        private void SettingsChanged(object sender, EventArgs args)
         {
-            Array.Clear(_history, 0, Capacity);
-            _count = _write = 0;
+            if (Environment.CurrentManagedThreadId == _thread)
+                SnapshotSettings();
         }
 
-        private void SaveCapture()
+        private void SnapshotSettings() =>
+            Record("config", "\"values\":{" + string.Join(",", _config.Select(item =>
+                DiagnosticJson.S(item.Key.Section + "." + item.Key.Key) + ":" + DiagnosticJson.S(item.Value.GetSerializedValue()))) + "}");
+
+        private void RelevantLog(object sender, LogEventArgs args)
         {
-            _saveAt = null;
-            try
-            {
-                var directory = Path.Combine(Paths.BepInExRootPath, "LumaLens-Captures");
-                Directory.CreateDirectory(directory);
-                var path = Path.Combine(directory, $"LumaLens-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}-UTC.log");
-                using var writer = new StreamWriter(path);
-                writer.WriteLine($"Luma Lens {Plugin.Version} ({Plugin.BuildType}) | {Application.productName} {Application.version} | Unity {Application.unityVersion}");
-                for (var index = 0; index < _count; index++)
-                    writer.WriteLine(_history[(_write - _count + index + Capacity) % Capacity]);
-                _log.LogInfo($"Camera incident history saved to {path}");
-            }
-            catch (Exception error)
-            {
-                _log.LogWarning($"Could not save camera incident history: {error.Message}");
-            }
-            if (!_capturing)
-                ClearHistory();
+            // A logger may call this from a worker. Unity's clock is main-thread only.
+            if (Environment.CurrentManagedThreadId == _thread)
+                Record("log", $"\"level\":{DiagnosticJson.S(args.Level.ToString())},\"message\":{DiagnosticJson.S(args.Data?.ToString())}");
         }
 
         internal Measurement Measure(CameraHook hook)
