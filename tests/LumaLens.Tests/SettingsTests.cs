@@ -7,14 +7,43 @@ namespace LumaLens.Tests
     public sealed class SettingsTests
     {
         [Theory]
-        [InlineData(45f, -40f, 37f)]
-        [InlineData(25f, -20f, 57f)]
-        [InlineData(60f, -55f, 22f)]
+        [InlineData(-48f, -37f, 40f)]
+        [InlineData(-25f, -60f, 17f)]
+        [InlineData(45f, -37f, 40f)]
         public void PitchLimitsAreAbsoluteDegreesTranslatedIntoLevelOffsets(float angle, float min, float max)
         {
             var settings = new PitchSettings(5, 82, 1);
             Assert.Equal(min, settings.Limit(angle, -10, true));
             Assert.Equal(max, settings.Limit(angle, 30, false));
+        }
+
+        [Theory]
+        [InlineData(59.16f, 30.84f, -59.16f)]
+        [InlineData(55.26f, 34.74f, -55.26f)]
+        [InlineData(73.98f, 16.02f, -73.98f)]
+        public void NativeOffsetKeepsTheObservedPhysicalPitchWithoutReversingHeading(
+            float oldCombined, float physicalPitch, float correctedCombined)
+        {
+            const float basePitch = -48f;
+            var manual = CameraMath.RelativeAngle(physicalPitch, basePitch, float.NaN);
+            Assert.Equal(correctedCombined, basePitch + manual, 3);
+            Assert.Equal(physicalPitch, CameraMath.ViewingAngle(basePitch, manual), 3);
+
+            // Native Update uses the sine for horizontal offset before applying yaw.
+            // Looking back at the focus reverses the offset. The native (-8) and
+            // corrected angles must therefore agree in heading for any fixed yaw.
+            static double ForwardZ(float combined) => -System.Math.Sin(combined * System.Math.PI / 180d);
+            Assert.True(ForwardZ(oldCombined) < 0d);
+            Assert.True(ForwardZ(basePitch + manual) * ForwardZ(-8f) > 0d);
+        }
+
+        [Fact]
+        public void TerrainCanRaiseTheViewWithoutCrossingTheNativePole()
+        {
+            Assert.Equal(30f, CameraMath.GuardTerrainPitch(-48f, 30f));
+            Assert.Equal(47f, CameraMath.GuardTerrainPitch(-48f, 50f));
+            Assert.Equal(-44f, CameraMath.GuardTerrainPitch(45f, -60f));
+            Assert.Equal(85f, CameraMath.ViewingAngle(-48f, 43f));
         }
 
         [Fact]

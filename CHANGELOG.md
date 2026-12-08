@@ -2,6 +2,24 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.7
+
+### What's New
+
+- Correct the expanded camera pitch using the native orbit coordinates. Physical view angles stay on the same side of the overhead pole as the level's native camera, and the selected view is restored on that orbit without a yaw offset.
+- Preserve the previous vertical control direction during expanded gameplay. The native camera keeps its own input, sensitivity, and inversion during fishing and placement.
+- Recognize the verified native terrain-correction calculation. Terrain and visibility traces remain active, and the existing terrain strength setting can adjust their effect on rendered pitch.
+- Sweep and slide around obstructions during activity blends using the native terrain collision mask. Deliberate camera input gives the native orientation priority during a blend.
+- Record brief frame-by-frame handoff and native camera diagnostics in the Development build. Large heading changes can trigger an incident capture when rolling history is enabled.
+
+### Compatibility
+
+The inspected AzureValley module matches the incident session for Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. The existing camera configuration and adaptive framing settings carry over.
+
+### Known Issues
+
+The native mathematics were inspected directly. In-game validation of fishing, building placement, vertical controls, and terrain on the new build is pending. Native visibility correction can still make the rendered view steeper than the selected manual pitch. If a handoff cannot find a clear blend path, it returns to the game’s camera pose after a short recovery window. v1.0.5 remains the latest stable release.
+
 ## 1.0.6
 
 ### What's New
@@ -21,7 +39,7 @@ Build and Mono checks used the BepInEx 5.4.23.6 runtime and Unity 2022.3.62 refe
 
 ### Known Issues
 
-The fishing and placement handoffs, including their entry and return blends, are pending gameplay validation. The renderer uses the game’s unblended pose when a blend path is obstructed or the renderer changes. Use v1.0.5 for the gameplay-confirmed stable baseline.
+Gameplay testing found a heading reversal during fishing handoffs. The old expanded pitch could put the camera across the overhead pole, and an obstructed blend was cancelled immediately. Use v1.0.5 for the gameplay-confirmed stable baseline. The experimental coordinate correction is in v1.0.7.
 
 ## 1.0.5
 

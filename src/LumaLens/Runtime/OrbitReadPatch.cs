@@ -123,6 +123,11 @@ namespace LumaLens.Runtime
                     if (call.Name == "RotateY" && call.DeclaringType?.FullName == "Unity.Mathematics.quaternion")
                         return (float)(2d * Math.PI);
                 }
+                if (next.operand is MethodInfo up && up.Name == "get_up" &&
+                    up.DeclaringType?.FullName == "UnityEngine.Vector3" && index + 2 < code.Count &&
+                    code[index + 2].operand is MethodInfo angleAxis && angleAxis.Name == "AngleAxis" &&
+                    angleAxis.DeclaringType?.FullName == "UnityEngine.Quaternion")
+                    return 360f;
                 if (next.opcode == OpCodes.Ldc_R4 && next.operand is float value &&
                     Math.Abs(value - (float)(Math.PI / 180d)) < 0.000001f &&
                     index + 2 < code.Count && code[index + 2].opcode == OpCodes.Mul)

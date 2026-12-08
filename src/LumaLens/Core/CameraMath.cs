@@ -21,11 +21,33 @@ namespace LumaLens.Core
             return Finite(scaled) && scaled > 0f ? scaled : vanilla;
         }
 
-        internal static float RelativeAngle(float degrees, float baseAngle, float vanillaLimit)
+        // Update builds the offset as (0, cos(pitch), sin(pitch)) and looks
+        // back toward the focus. Zero is overhead; crossing it reverses heading.
+        // Use the level's rest pose to select the native branch.
+        internal static bool UsesNegativeOrbit(float baseAngle) => baseAngle <= 0f;
+
+        internal static float ViewingAngle(float baseAngle, float manualPitch)
         {
-            var relative = degrees - baseAngle;
+            var combined = baseAngle + manualPitch;
+            return 90f + (UsesNegativeOrbit(baseAngle) ? combined : -combined);
+        }
+
+        internal static float GuardTerrainPitch(float baseAngle, float relative)
+        {
+            if (!Finite(baseAngle) || !Finite(relative))
+                return relative;
+            var negative = UsesNegativeOrbit(baseAngle);
+            var combined = Clamp(baseAngle + relative, negative ? -90f : 1f, negative ? -1f : 90f);
+            return (float)combined - baseAngle;
+        }
+
+        internal static float RelativeAngle(float viewingAngle, float baseAngle, float vanillaLimit)
+        {
+            var combined = UsesNegativeOrbit(baseAngle) ? viewingAngle - 90f : 90f - viewingAngle;
+            var relative = combined - baseAngle;
             return Finite(relative) ? relative : vanillaLimit;
         }
+
     }
 
     internal readonly struct ZoomSettings
@@ -78,7 +100,7 @@ namespace LumaLens.Core
         internal float Correction { get; }
 
         internal float Limit(float baseAngle, float vanillaLimit, bool lower) =>
-            CameraMath.RelativeAngle(lower ? Low : High, baseAngle, vanillaLimit);
+            CameraMath.RelativeAngle(lower == CameraMath.UsesNegativeOrbit(baseAngle) ? Low : High, baseAngle, vanillaLimit);
 
         internal float WithTerrain(float manual, float traced)
         {

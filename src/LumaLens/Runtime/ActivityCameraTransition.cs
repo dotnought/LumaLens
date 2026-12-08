@@ -18,6 +18,14 @@ namespace LumaLens.Runtime
         private Pose _from;
         private float _start;
         private float _duration;
+        private float _lastRenderAt;
+        private bool _recovering;
+        private bool _nativeOrientation;
+        private Transform? _player;
+        private Transform? _target;
+        private int _blockers = Physics.DefaultRaycastLayers;
+        private readonly RaycastHit[] _hits = new RaycastHit[24];
+        private readonly Collider[] _overlaps = new Collider[24];
 #if LUMALENS_DEV
         private readonly CameraDiagnostics _diagnostics;
         private string _direction = "";
@@ -53,6 +61,7 @@ namespace LumaLens.Runtime
             Cancel("renderer changed");
             _camera = camera;
             _shown = null;
+            _player = _target = null;
             if (camera == null)
                 return;
 
@@ -62,13 +71,23 @@ namespace LumaLens.Runtime
             RenderPipelineManager.endCameraRendering += PipelineEnd;
         }
 
+        internal void TrackSubjects(Transform? player, Transform? target, int blockers) =>
+            (_player, _target, _blockers) = (player, target, blockers);
+
+        internal void AlignWithNativeInput()
+        {
+            if (Blending)
+                _nativeOrientation = true;
+        }
+
         internal void Start(float now, float duration, bool returning)
         {
             Cancel("new destination");
             if (_camera == null || !(_shown is Pose from))
                 return;
             _from = from;
-            _start = now;
+            _start = _lastRenderAt = now;
+            _recovering = _nativeOrientation = false;
             _duration = CameraMath.Setting(duration, CameraContinuity.DefaultDuration, 0f, CameraContinuity.MaximumDuration);
 #if LUMALENS_DEV
             _direction = returning ? "return to gameplay" : "hand off to activity";
@@ -111,36 +130,49 @@ namespace LumaLens.Runtime
 #endif
             try
             {
-                var elapsed = Time.realtimeSinceStartup - _start;
+                var now = Time.realtimeSinceStartup;
+                var elapsed = now - _start;
+                var delta = Mathf.Max(now - _lastRenderAt, 0.001f);
+                _lastRenderAt = now;
                 var weight = CameraContinuity.BlendWeight(elapsed, _duration);
-                if (weight >= 1f)
+                var transform = camera.transform;
+                var native = new Pose(transform.position, transform.rotation);
+                var previous = _shown ?? _from;
+                var ideal = Vector3.Lerp(_from.position, native.position, weight);
+                var radius = Mathf.Clamp(camera.nearClipPlane * 0.5f, 0.05f, 0.18f);
+                var desired = _recovering ? Vector3.Lerp(previous.position, ideal,
+                    1f - Mathf.Exp(-delta / Mathf.Max(0.025f, _duration * 0.15f))) : ideal;
+                var position = Advance(previous.position, desired, radius, out var hit);
+                var blocked = hit != null;
+                _recovering |= blocked;
+
+                // A blocked segment first advances to its clearance, then tries the
+                // tangent on the following frame. Disconnected paths must eventually
+                // use the native camera, whose own visibility and collision remain active.
+                var atDestination = (position - native.position).sqrMagnitude < 0.0025f && hit == null;
+                var expired = elapsed >= _duration + Mathf.Clamp(_duration, 0.18f, 0.5f);
+#if LUMALENS_DEV
+                if (_diagnostics.Detailed(now))
+                    _diagnostics.Event($"Presentation blend ({_direction}); t={elapsed:F3}s, weight={weight:F3}, " +
+                        $"radius={radius:F3}, mask=0x{_blockers:X}, collider={hit?.name ?? "clear"}, layer={hit?.gameObject.layer}, " +
+                        $"nativeInput={_nativeOrientation}, from={previous.position:F3}, desired={desired:F3}, " +
+                        $"safe={position:F3}, native={native.position:F3}.", routine: true);
+#endif
+                if ((weight >= 1f && atDestination) || expired)
                 {
                     _duration = 0f;
 #if LUMALENS_DEV
                     if (_diagnostics.Active)
-                        _diagnostics.Event($"Transition completed ({_direction}); elapsed={elapsed:F3}s.");
+                        _diagnostics.Event(expired && !atDestination
+                            ? $"Transition ended at the native pose ({_direction}); collision recovery timed out after {elapsed:F3}s."
+                            : $"Transition completed ({_direction}); elapsed={elapsed:F3}s.");
 #endif
                     return;
                 }
 
-                var transform = camera.transform;
-                var native = new Pose(transform.position, transform.rotation);
-                var next = new Pose(Vector3.Lerp(_from.position, native.position, weight),
-                    Quaternion.Slerp(_from.rotation, native.rotation, weight));
-
-                // The live destination has already passed the game's collision handling. Guard
-                // the extra presentation path without altering the game's own physics inputs.
-                var offset = next.position - native.position;
-                var distance = offset.magnitude;
-                var radius = Mathf.Clamp(camera.nearClipPlane, 0.08f, 0.3f);
-                if (distance > 0.001f &&
-                    (Physics.CheckSphere(next.position, radius, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore) ||
-                     Physics.SphereCast(native.position, radius, offset / distance, out _, distance,
-                         Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)))
-                {
-                    Cancel("presentation path obstructed");
-                    return;
-                }
+                var rotation = _nativeOrientation || weight >= 1f
+                    ? native.rotation : BlendHeading(_from.rotation, native.rotation, weight);
+                var next = new Pose(position, rotation);
 
                 _original = native;
                 _applied = next;
@@ -151,6 +183,79 @@ namespace LumaLens.Runtime
                 Cancel("render callback failed");
                 _log.LogWarning($"Activity camera blend ended after a render compatibility error: {error.Message}");
             }
+        }
+
+        private static Quaternion BlendHeading(Quaternion from, Quaternion to, float weight)
+        {
+            // The game's LookAt uses world up. Blending the level heading and
+            // elevation separately also avoids pitching through the pole when
+            // returning from a genuinely different native heading.
+            var forward = from * Vector3.forward;
+            var destination = to * Vector3.forward;
+            var pitch = FramingSettings.ViewingAngle(forward.x, forward.y, forward.z);
+            var nextPitch = FramingSettings.ViewingAngle(destination.x, destination.y, destination.z);
+            return Quaternion.Euler(Mathf.Clamp(Mathf.Lerp(pitch, nextPitch, weight), -89.9f, 89.9f),
+                Mathf.LerpAngle(Heading(from), Heading(to), weight), 0f);
+        }
+
+        private static float Heading(Quaternion rotation)
+        {
+            var right = rotation * Vector3.right;
+            return Mathf.Atan2(-right.z, right.x) * Mathf.Rad2Deg;
+        }
+
+        private Vector3 Advance(Vector3 from, Vector3 desired, float radius, out Collider? obstruction)
+        {
+            var position = Sweep(from, desired, radius, out var contact);
+            obstruction = contact.collider;
+            if (obstruction != null)
+            {
+                var tangent = Vector3.ProjectOnPlane(desired - position, contact.normal);
+                position = Sweep(position, position + tangent, radius, out _);
+            }
+
+            var count = Physics.OverlapSphereNonAlloc(position, radius, _overlaps,
+                _blockers, QueryTriggerInteraction.Ignore);
+            for (var i = 0; i < count; i++)
+            {
+                if (Ignored(_overlaps[i]))
+                    continue;
+                obstruction = _overlaps[i];
+                return from;
+            }
+            return position;
+        }
+
+        private Vector3 Sweep(Vector3 from, Vector3 to, float radius, out RaycastHit nearest)
+        {
+            nearest = default;
+            var offset = to - from;
+            var length = offset.magnitude;
+            if (length < 0.001f)
+                return from;
+
+            var direction = offset / length;
+            var count = Physics.SphereCastNonAlloc(from, radius, direction, _hits, length,
+                _blockers, QueryTriggerInteraction.Ignore);
+            var clearance = length;
+            for (var i = 0; i < count; i++)
+            {
+                var hit = _hits[i];
+                if (hit.distance >= clearance || Ignored(hit.collider))
+                    continue;
+                clearance = hit.distance;
+                nearest = hit;
+            }
+
+            return nearest.collider != null ? from + direction * Mathf.Max(0f, clearance - 0.012f) : to;
+        }
+
+        private bool Ignored(Collider collider)
+        {
+            if (collider == null)
+                return true;
+            var subject = collider.transform;
+            return (_player != null && subject.IsChildOf(_player)) || (_target != null && subject.IsChildOf(_target));
         }
 
         private void End(Camera camera)

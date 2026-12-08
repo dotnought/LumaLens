@@ -14,6 +14,7 @@ namespace LumaLens.Core
             Elevation = elevation;
         }
 
+        // The selected manual angle in physical degrees below horizontal on the native branch.
         internal float Pitch { get; }
         internal float Yaw { get; }
         internal float Distance { get; }

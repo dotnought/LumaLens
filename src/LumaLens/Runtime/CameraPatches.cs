@@ -18,8 +18,7 @@ namespace LumaLens.Runtime
         private readonly ManualLogSource _log;
         private TrackingOriginPatches? _framing;
         private readonly Dictionary<MethodBase, Rewrite> _plans = new Dictionary<MethodBase, Rewrite>();
-        private static readonly MethodInfo NativeMax = typeof(Mathf).GetMethod(nameof(Mathf.Max),
-            new[] { typeof(float), typeof(float) })!;
+        private int _verticalArgument = -1;
 
         internal CameraPatches(GameCamera camera, CameraRuntime runtime, ManualLogSource log)
         {
@@ -48,10 +47,20 @@ namespace LumaLens.Runtime
             };
 
             bool zoom = inputAvailable && candidates[0] != null;
-            bool pitch = _camera.CanExpandPitch && candidates[0] != null &&
+            bool pitch = _camera.CanExpandPitch && candidates[0]?.Terrain == true &&
                 candidates[2]?.Min == true && candidates[2]?.Max == true;
+            if (_camera.CanExpandPitch && candidates[0]?.Terrain != true)
+                _log.LogWarning("The native base-plus-max orbit calculation could not be verified. Expanded pitch is inactive.");
             if (candidates[2] is Rewrite control && (!control.Min || !control.Max))
                 _log.LogWarning($"DoControl pitch reads validated: m_minPitch={control.Min}, m_maxPitch={control.Max}.");
+
+            if (pitch && candidates[2] is Rewrite input)
+            {
+                _verticalArgument = FindVerticalArgument(input);
+                _log.LogInfo(_verticalArgument >= 0
+                    ? $"Expanded pitch will preserve the previous vertical input direction (native argument {_verticalArgument + 1})."
+                    : "Could not prove the native vertical control argument. Expanded pitch will use native input direction.");
+            }
 
             _instance = this;
             foreach (var candidate in candidates)
@@ -80,7 +89,14 @@ namespace LumaLens.Runtime
                             _ => nameof(EnterControl)
                         });
                     var finalizer = plan.Anchor == Anchor.None ? null :
-                        Hook(plan.Method.Name == "Update" ? nameof(ExitUpdate) : nameof(Exit));
+                        Hook(plan.Method.Name switch
+                        {
+                            "Update" => nameof(ExitUpdate),
+#if LUMALENS_DEV
+                            "DoControl" => nameof(ExitControl),
+#endif
+                            _ => nameof(Exit)
+                        });
                     var transpiler = plan.Rewrites ? Hook(nameof(Transpile)) : null;
 
                     _harmony.Patch(plan.Method, prefix: prefix, transpiler: transpiler, finalizer: finalizer);
@@ -266,7 +282,8 @@ namespace LumaLens.Runtime
             {
                 if (method.Name != "SetFollow" && method.Name != "SnapToTarget" &&
                     method.Name != "CameraZoomUpdated" && method.Name != "UpdatePerLevelCameraState" &&
-                    method.Name != "OnLevelChanged")
+                    method.Name != "OnLevelChanged" && method.Name != "ResetPitch" &&
+                    method.Name != "set_OverrideTrackingTarget" && method.Name != "SetHeading")
                     continue;
                 try
                 {
@@ -277,12 +294,25 @@ namespace LumaLens.Runtime
                             touched.Add(field.Name);
                     _log.LogInfo($"Native {method.Name} direct camera writes/address loads: " +
                         (touched.Count != 0 ? string.Join(", ", touched) : "none observed"));
+                    _harmony.Patch(method, prefix: Hook(nameof(BeforeBoundary)), postfix: Hook(nameof(AfterBoundary)));
                 }
                 catch (Exception error)
                 {
                     _log.LogInfo($"Could not inspect native {method.Name}: {error.Message}");
                 }
             }
+        }
+
+        private static void BeforeBoundary(object __instance, MethodBase __originalMethod) =>
+            _instance?._runtime.RecordBoundary(__instance, __originalMethod.Name, before: true);
+
+        private static void AfterBoundary(object __instance, MethodBase __originalMethod) =>
+            _instance?._runtime.RecordBoundary(__instance, __originalMethod.Name, before: false);
+
+        private static Exception? ExitControl(object __instance, Exception? __exception, bool __state)
+        {
+            _instance?._runtime.RecordControlEnd(__instance);
+            return Exit(__exception, __state);
         }
 
 #endif
@@ -297,8 +327,23 @@ namespace LumaLens.Runtime
         private static void EnterFixedUpdate(object __instance, out bool __state) =>
             __state = _instance?._runtime.Enter(__instance, false, "TopDownTrackingCamera.FixedUpdate") == true;
 
-        private static void EnterControl(object __instance, out bool __state) =>
-            __state = _instance?._runtime.Enter(__instance, false, "TopDownTrackingCamera.DoControl") == true;
+        private static void EnterControl(object __instance, ref float __0, ref float __1, out bool __state)
+        {
+            var patch = _instance;
+            __state = patch?._runtime.Enter(__instance, false, "TopDownTrackingCamera.DoControl") == true;
+            if (patch == null)
+                return;
+            patch._runtime.OnNativeControl(__instance, __0, __1);
+#if LUMALENS_DEV
+            patch._runtime.RecordControl(__instance, __0, __1);
+#endif
+            if (!patch._runtime.UsesExpandedControl(__instance))
+                return;
+            if (patch._verticalArgument == 0)
+                __0 = -__0;
+            else if (patch._verticalArgument == 1)
+                __1 = -__1;
+        }
 
         private static Exception? ExitUpdate(object __instance, Exception? __exception, bool __state)
         {
@@ -325,7 +370,6 @@ namespace LumaLens.Runtime
             var original = new List<CodeInstruction>(instructions);
             var result = new List<CodeInstruction>(original.Count);
             var terrain = plan.Terrain ? TerrainIndex(original, patch._camera) : -1;
-            var terrainReversed = terrain >= 0 && Equals(original[terrain - 3].operand, patch._camera.TracedPitch);
             var distanceReads = 0;
             var lowerReads = 0;
             var upperReads = 0;
@@ -335,8 +379,9 @@ namespace LumaLens.Runtime
                 var instruction = original[index];
                 if (index == terrain)
                 {
-                    result.Add(MoveMetadata(instruction, new CodeInstruction(OpCodes.Ldarg_0)));
-                    result.Add(new CodeInstruction(OpCodes.Call, GetHook(terrainReversed ? nameof(TerrainReversed) : nameof(Terrain))));
+                    result.Add(instruction);
+                    result.Add(new CodeInstruction(OpCodes.Ldarg_0));
+                    result.Add(new CodeInstruction(OpCodes.Call, GetHook(nameof(EffectiveTerrainPitch))));
                     continue;
                 }
 
@@ -371,6 +416,7 @@ namespace LumaLens.Runtime
                 ? OrbitReadPatch.Rewrite(result, plan.OrbitPitch ? patch._camera.ManualPitch : null, GetHook(nameof(ProjectPitch)),
                     plan.OrbitYaw ? patch._camera.Yaw : null, GetHook(nameof(ProjectYaw)))
                 : result;
+
         }
 
         private static CodeInstruction MoveMetadata(CodeInstruction original, CodeInstruction first)
@@ -411,11 +457,13 @@ namespace LumaLens.Runtime
         private static int TerrainIndex(List<CodeInstruction> code, GameCamera camera)
         {
             var match = -1;
-            for (var index = 4; index < code.Count; index++)
+            for (var index = 6; index + 2 < code.Count; index++)
             {
                 var call = code[index];
-                if (call.opcode != OpCodes.Call || !Equals(call.operand, NativeMax) || call.blocks.Count != 0 ||
-                    code[index - 4].opcode != OpCodes.Ldarg_0 || code[index - 2].opcode != OpCodes.Ldarg_0)
+                if (call.opcode != OpCodes.Call || !IsFloatMaximum(call.operand) || call.blocks.Count != 0 ||
+                    !SafeRead(code, index - 5, camera.BasePitch) || code[index + 1].opcode != OpCodes.Add ||
+                    !(code[index + 2].operand is MethodInfo radians) || radians.Name != "radians" ||
+                    radians.DeclaringType?.FullName != "Unity.Mathematics.math")
                     continue;
 
                 var manualFirst = SafeRead(code, index - 3, camera.ManualPitch) && SafeRead(code, index - 1, camera.TracedPitch);
@@ -431,14 +479,46 @@ namespace LumaLens.Runtime
             return match;
         }
 
+        private static bool IsFloatMaximum(object operand)
+        {
+            if (!(operand is MethodInfo method) || !method.IsStatic || method.ReturnType != typeof(float))
+                return false;
+            var owner = method.DeclaringType?.FullName;
+            if (!((method.Name == "Max" && (owner == "UnityEngine.Mathf" || owner == "System.Math")) ||
+                (method.Name == "max" && owner == "Unity.Mathematics.math")))
+                return false;
+            var args = method.GetParameters();
+            return args.Length == 2 && args[0].ParameterType == typeof(float) && args[1].ParameterType == typeof(float);
+        }
+
+        private int FindVerticalArgument(Rewrite control)
+        {
+            var code = control.Original;
+            for (var index = 6; index < code.Count; index++)
+            {
+                var store = code[index];
+                if (store.opcode != OpCodes.Stfld || !Equals(store.operand, _camera.ManualPitch) ||
+                    !SafeRead(code, index - 5, _camera.ManualPitch) ||
+                    code[index - 2].opcode != OpCodes.Mul ||
+                    (code[index - 1].opcode != OpCodes.Sub && code[index - 1].opcode != OpCodes.Add))
+                    continue;
+
+                var argument = code[index - 4].opcode;
+                if (argument == OpCodes.Ldarg_1)
+                    return 0;
+                if (argument == OpCodes.Ldarg_2)
+                    return 1;
+            }
+            return -1;
+        }
+
         private static float ProjectPitch(object camera, float original) => _instance?._runtime.ProjectPitch(camera, original) ?? original;
         private static float ProjectYaw(object camera, float original) => _instance?._runtime.ProjectYaw(camera, original) ?? original;
         private static float Distance(object camera, float original) => _instance?._runtime.Distance(camera, original) ?? original;
         private static float LowerPitch(object camera, float original) => _instance?._runtime.PitchLimit(camera, original, true) ?? original;
         private static float UpperPitch(object camera, float original) => _instance?._runtime.PitchLimit(camera, original, false) ?? original;
-        private static float Terrain(float manual, float traced, object camera) =>
-            _instance?._runtime.Terrain(manual, traced, camera) ?? Mathf.Max(manual, traced);
-        private static float TerrainReversed(float traced, float manual, object camera) => Terrain(manual, traced, camera);
+        private static float EffectiveTerrainPitch(float native, object camera) =>
+            _instance?._runtime.EffectiveTerrainPitch(native, camera) ?? native;
 
         private enum Anchor { None, Update, Other }
 

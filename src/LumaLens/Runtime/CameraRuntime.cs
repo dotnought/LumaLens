@@ -44,6 +44,9 @@ namespace LumaLens.Runtime
         private (object camera, Camera? renderer, Transform? target, Component? player, CameraTargetStatus owner,
             string context, string mode, bool? fishing, bool? placing, ViewUse use, string reason, bool tracking) _diagnosticState;
         private Vector3? _lastTrackingOrigin;
+        private Vector3? _previousNativeForward;
+        private int _previousNativeFrame = -1;
+        private bool _reportControl;
         private float _appliedElevation;
         private float _nextFramingReport;
 #endif
@@ -148,6 +151,8 @@ namespace LumaLens.Runtime
                 var nativePlacement = _settings.NativePlacement.Value;
                 var activity = ContextRules.Activity(nativeContext, flags.fishing, flags.placing, nativeFishing, nativePlacement);
                 var activityOwner = sameCamera && !differentPlayer && _activePlayer != null;
+                if (activityOwner)
+                    _transition.TrackSubjects(_activePlayer!.transform, target, _game.CollisionMask(camera));
                 if (sameCamera && (script || rendererChanged))
                     _transition.Cancel(script ? "scripted camera" : "renderer replaced");
                 var returnFromActivity = false;
@@ -257,6 +262,8 @@ namespace LumaLens.Runtime
                     _lastCameraFrame = Time.frameCount;
 
                 _transition.Watch(ActivityEnabled || returnFromActivity || _transition.Blending ? _activeRenderer : null);
+                if (_activePlayer != null)
+                    _transition.TrackSubjects(_activePlayer.transform, target, _game.CollisionMask(camera));
 
                 var pitch = PitchPatched && _settings.ExpandedPitch.Value;
                 if (!pitch && _snapshot)
@@ -282,6 +289,10 @@ namespace LumaLens.Runtime
                 _scopeUpdate = advance;
                 if (returnFromActivity)
                 {
+#if LUMALENS_DEV
+                    _diagnostics.Focus(clock);
+                    RecordBoundary(camera, "activity return before projection");
+#endif
                     _view.ResumeActivity(_zoom.Current, viewUse);
                     _restoreActivityOrbit = _view.Reapply;
                     if (_view.Projected is CameraPerspective saved)
@@ -329,6 +340,9 @@ namespace LumaLens.Runtime
                 _restoreActivityOrbit = false;
                 _zoom.CancelInput();
                 ClearResume();
+#if LUMALENS_DEV
+                _diagnostics.Focus(now);
+#endif
                 var restored = RestoreNativePitch(false);
                 if (renderer != null && renderer == _activeRenderer)
                     _transition.Start(now, _settings.TransitionDuration.Value, returning: false);
@@ -355,14 +369,6 @@ namespace LumaLens.Runtime
 
             try
             {
-                if (succeeded && _scopePitch && _scope != null)
-                {
-                    _lastManual = _game.Pitch(_scope);
-                    _lastBaseAngle = _game.BaseAngle(_scope);
-                    _lastTraced = _game.Traced(_scope);
-                    _snapshot = true;
-                }
-
                 if (_scopeUpdate && FramingPatched)
                 {
                     if (succeeded && _scope != null)
@@ -380,7 +386,13 @@ namespace LumaLens.Runtime
                 {
                     if (_view.Reapply && _view.Projected is CameraPerspective restored)
                     {
-                        _game.ReapplyOrbit(_scope, restored, _scopePitch && ContinuityPitch, ContinuityYaw, _view.RestoreDistance);
+#if LUMALENS_DEV
+                        RecordBoundary(_scope, "before saved orbit write");
+#endif
+                        _game.ReapplyOrbit(_scope, restored, _scopePitch && ContinuityPitch, ContinuityYaw, _view.RestoreDistance, _settings.Pitch);
+#if LUMALENS_DEV
+                        RecordBoundary(_scope, "after saved orbit write");
+#endif
                         _view.Complete(ReadPerspective(_scope));
                         _restoreActivityOrbit = false;
 #if LUMALENS_DEV
@@ -393,6 +405,14 @@ namespace LumaLens.Runtime
                         _view.Observe(ReadPerspective(_scope));
                         _activeTarget = _scopeTarget;
                     }
+                }
+
+                if (succeeded && _scopePitch && _scope != null)
+                {
+                    _lastManual = _game.Pitch(_scope);
+                    _lastBaseAngle = _game.BaseAngle(_scope);
+                    _lastTraced = _game.Traced(_scope);
+                    _snapshot = true;
                 }
             }
             catch (Exception exception)
@@ -430,8 +450,9 @@ namespace LumaLens.Runtime
 #endif
             if (!_scopePitch || !(Projected(camera) is CameraPerspective view))
                 return original;
-            var relative = view.Pitch - _game.BaseAngle(camera);
-            return CameraMath.Finite(relative) ? relative : original;
+            var pitch = _settings.Pitch;
+            var angle = CameraMath.Finite(view.Pitch) ? (float)CameraMath.Clamp(view.Pitch, pitch.Low, pitch.High) : float.NaN;
+            return CameraMath.RelativeAngle(angle, _game.BaseAngle(camera), original);
         }
 
         internal float ProjectYaw(object camera, float original)
@@ -457,15 +478,32 @@ namespace LumaLens.Runtime
                 : original;
         }
 
-        internal float Terrain(float manual, float traced, object camera)
+        internal float EffectiveTerrainPitch(float native, object camera)
         {
 #if LUMALENS_DEV
             using var profile = _diagnostics.Measure(CameraHook.Terrain);
 #endif
-            return _scopePitch && ReferenceEquals(_scope, camera) && _settings.Pitch.Correction < 1f &&
-                CameraMath.Finite(manual) && CameraMath.Finite(traced)
-                ? _settings.Pitch.WithTerrain(manual, traced)
-                : Mathf.Max(manual, traced);
+            if (!_scopePitch || !ReferenceEquals(_scope, camera))
+                return native;
+
+            var pitch = _settings.Pitch;
+            if (pitch.Correction < 1f)
+            {
+                var manual = ProjectPitch(camera, _game.Pitch(camera));
+                var traced = _game.Traced(camera);
+                if (CameraMath.Finite(manual) && CameraMath.Finite(traced))
+                    native = pitch.WithTerrain(manual, traced);
+            }
+            return CameraMath.GuardTerrainPitch(_game.BaseAngle(camera), native);
+        }
+
+        internal bool UsesExpandedControl(object camera) =>
+            _scopePitch && ReferenceEquals(_scope, camera) && CameraMath.UsesNegativeOrbit(_game.BaseAngle(camera));
+
+        internal void OnNativeControl(object camera, float first, float second)
+        {
+            if (ReferenceEquals(camera, _activeCamera) && (Math.Abs(first) > 0.01f || Math.Abs(second) > 0.01f))
+                _transition.AlignWithNativeInput();
         }
 
         internal Vector3 TrackingPosition(Transform source, Vector3 position, object camera)
@@ -585,9 +623,10 @@ namespace LumaLens.Runtime
             }
 
             var correction = pitch && TerrainPatched ? _settings.Pitch.Correction : 1f;
-            var reconstructed = FramingSettings.ReconstructedPitch(baseAngle, manual, traced, correction);
+            var combined = FramingSettings.ReconstructedPitch(baseAngle, manual, traced, correction);
+            var modeled = CameraMath.ViewingAngle(baseAngle, CameraMath.GuardTerrainPitch(baseAngle, combined - baseAngle));
             var angles = FormattableString.Invariant(
-                $"baseAngle={baseAngle:F2}, manualPitch={manual:F2}, tracedPitch={traced:F2}, reconstructedAngle={reconstructed:F2}, renderedAngle={renderedAngle:F2}");
+                $"baseAngle={baseAngle:F2}, manualPitch={manual:F2}, tracedPitch={traced:F2}, combinedNativePitch={combined:F2}, modeledDownwardAngle={modeled:F2}, renderedAngle={renderedAngle:F2}");
             var lift = FormattableString.Invariant(
                 $"torsoRise={(_torsoRise ?? float.NaN):F3}, heightCap={heightCap:F3}, requestedElevation={requested:F3}, appliedElevation={_appliedElevation:F3}, nextElevation={_pivotElevation:F3}");
             _log.LogInfo($"Adaptive framing ({rendererName}) {angles} in degrees. {lift} in world units.");
@@ -773,10 +812,17 @@ namespace LumaLens.Runtime
             {
                 _resumeCamera = camera;
                 _resumePlayer = _activePlayer;
-                _resumeAngle = _lastBaseAngle + _lastManual;
+                _resumeAngle = CameraMath.ViewingAngle(_lastBaseAngle, _lastManual);
             }
 
-            return _game.LeaveExpandedPitch(camera, _lastManual, _lastTraced);
+#if LUMALENS_DEV
+            RecordBoundary(camera, "before native pitch restoration");
+#endif
+            var restored = _game.LeaveExpandedPitch(camera, _lastManual, _lastTraced);
+#if LUMALENS_DEV
+            RecordBoundary(camera, "after native pitch restoration");
+#endif
+            return restored;
         }
 
         private void ReportHandoff(string path, string reason, string previousContext, string previousMode,
@@ -801,7 +847,7 @@ namespace LumaLens.Runtime
             {
                 var pitch = _settings.Pitch;
                 var absolute = (float)CameraMath.Clamp(_resumeAngle, pitch.Low, pitch.High);
-                _game.SetPitch(camera, absolute - _game.BaseAngle(camera));
+                _game.SetPitch(camera, CameraMath.RelativeAngle(absolute, _game.BaseAngle(camera), _game.Pitch(camera)));
             }
 
             ClearResume();
@@ -848,6 +894,9 @@ namespace LumaLens.Runtime
                 flags.fishing, flags.placing, use, reason, tracking);
             if (_diagnosticState == state)
                 return;
+            if (use == ViewUse.Native && _nativeActivity != NativeActivity.None &&
+                (target != _diagnosticState.target || _observedMode != _diagnosticState.mode))
+                _diagnostics.Focus(Time.realtimeSinceStartup);
             _diagnosticState = state;
             _diagnostics.Event($"{use} ({reason}); context={_observedContext}, mode={_observedMode}, " +
                 $"fishing={Flag(flags.fishing)}, placing={Flag(flags.placing)}, trackingMode={tracking}, " +
@@ -857,7 +906,11 @@ namespace LumaLens.Runtime
 
         internal void InspectNativeUpdate(object camera)
         {
-            if (!ReferenceEquals(camera, _diagnosticState.camera) || !_diagnostics.SampleDue(Time.realtimeSinceStartup))
+            if (!_diagnostics.Active || !ReferenceEquals(camera, _diagnosticState.camera))
+                return;
+            var clock = Time.realtimeSinceStartup;
+            WatchHeading(clock);
+            if (!_diagnostics.SampleDue(clock))
                 return;
             using var profile = _diagnostics.Measure(CameraHook.Sample);
             try
@@ -873,6 +926,10 @@ namespace LumaLens.Runtime
                     ((CameraMath.Finite(held.Pitch) && held.Pitch != native.Pitch) ||
                      (CameraMath.Finite(held.Yaw) && held.Yaw != native.Yaw));
                 var targetPosition = _diagnosticState.target != null ? _diagnosticState.target.position : (Vector3?)null;
+                var detail = _diagnostics.Detailed(clock)
+                    ? $" {_game.ReadOrbitFields(camera)}, {_game.ReadSmoothing(camera)}, " +
+                      $"nativeView={DescribePose(nativePose, targetPosition)}, displayedPreviousFrame={DescribePose(actual, targetPosition)}."
+                    : "";
                 _diagnostics.Event($"Camera {use} ({_diagnosticState.reason}); native={Describe(native)}, modified={Describe(projected)}, " +
                     $"saved={Describe(_view.Saved)}, nativePose={nativePose?.position}/{nativePose?.rotation}, " +
                     $"rendered={actual?.position}/{actual?.rotation}, lastTrackingOrigin={_lastTrackingOrigin}, " +
@@ -880,12 +937,85 @@ namespace LumaLens.Runtime
                     $"nativeOrbitOverride={overridesOrbit}, interventions=(orbit={use != ViewUse.Native && _view.Projected.HasValue}, " +
                     $"distance={use != ViewUse.Native && ZoomPatched && !_inputFailed}, pitchLimits={use != ViewUse.Native && PitchPatched && _settings.ExpandedPitch.Value}, " +
                     $"terrain={use != ViewUse.Native && TerrainPatched && _settings.ExpandedPitch.Value && _settings.Pitch.Correction < 1f}, " +
-                    $"trackingHold={use == ViewUse.Hold}, nextElevation={(use == ViewUse.Native ? 0f : SelectedElevation):F3}).", routine: true);
+                    $"trackingHold={use == ViewUse.Hold}, nextElevation={(use == ViewUse.Native ? 0f : SelectedElevation):F3}).{detail}", routine: true);
             }
             catch (Exception error)
             {
                 _diagnostics.Event($"Could not sample native camera: {error.Message}", routine: true);
             }
+        }
+
+        internal void RecordBoundary(object camera, string method, bool before)
+        {
+            if (before && ReferenceEquals(camera, _activeCamera) &&
+                (_nativeActivity != NativeActivity.None || method == "set_OverrideTrackingTarget" || method == "SetFollow"))
+                _diagnostics.Focus(Time.realtimeSinceStartup);
+            if (_diagnostics.Detailed(Time.realtimeSinceStartup))
+                RecordBoundary(camera, $"{(before ? "before" : "after")} native {method}");
+        }
+
+        internal void RecordControl(object camera, float rotation, float pitch)
+        {
+            _reportControl = ReferenceEquals(camera, _activeCamera) && _diagnostics.Detailed(Time.realtimeSinceStartup) &&
+                (Math.Abs(rotation) > 0.01f || Math.Abs(pitch) > 0.01f);
+            if (_reportControl)
+                RecordBoundary(camera, $"before native DoControl(rotation={rotation:F3}, pitch={pitch:F3})");
+        }
+
+        internal void RecordControlEnd(object camera)
+        {
+            if (_reportControl)
+                RecordBoundary(camera, "after native DoControl");
+            _reportControl = false;
+        }
+
+        internal void RecordBoundary(object camera, string boundary)
+        {
+            if (!ReferenceEquals(camera, _activeCamera) || !_diagnostics.Detailed(Time.realtimeSinceStartup))
+                return;
+            try
+            {
+                _diagnostics.Event($"{boundary}; {_game.ReadOrbitFields(camera)}, {_game.ReadSmoothing(camera)}.", routine: true);
+            }
+            catch (Exception error)
+            {
+                _diagnostics.Event($"Could not record camera boundary {boundary}: {error.Message}", routine: true);
+            }
+        }
+
+        private void WatchHeading(float now)
+        {
+            if (_diagnosticState.renderer == null)
+                return;
+            var forward = _diagnosticState.renderer.transform.forward;
+            var planar = new Vector2(forward.x, forward.z);
+            var frame = Time.frameCount;
+            if (frame == _previousNativeFrame || planar.sqrMagnitude < 0.01f)
+                return;
+            var previous = _previousNativeForward;
+            var recent = frame - _previousNativeFrame <= 8;
+            _previousNativeForward = forward;
+            _previousNativeFrame = frame;
+            if (!recent || !(_nativeActivity != NativeActivity.None || _transition.Blending) || !(previous is Vector3 last))
+                return;
+
+            var prior = new Vector2(last.x, last.z);
+            var delta = Vector2.Angle(prior, planar);
+            if (delta >= 65f)
+                _diagnostics.RetainDiscontinuity(now, "native renderer", delta);
+        }
+
+        private static string DescribePose(Pose? pose, Vector3? target)
+        {
+            if (!(pose is Pose value))
+                return "unavailable";
+            var forward = value.rotation * Vector3.forward;
+            var up = value.rotation * Vector3.up;
+            var heading = Mathf.Atan2(forward.x, forward.z) * Mathf.Rad2Deg;
+            var elevation = FramingSettings.ViewingAngle(forward.x, forward.y, forward.z);
+            return $"pos={value.position:F3}, rotation={value.rotation:F4}, forward={forward:F4}, up={up:F4}, " +
+                $"heading={heading:F2}, downwardPitch={elevation:F2}, elevationSigned={-elevation:F2}, " +
+                $"targetOffset={(target.HasValue ? value.position - target : null)}";
         }
 
         private CameraPerspective? ProjectedSnapshot(CameraPerspective native, ViewUse use)

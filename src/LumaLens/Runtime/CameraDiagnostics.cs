@@ -15,7 +15,7 @@ namespace LumaLens.Runtime
 
     internal sealed class CameraDiagnostics
     {
-        private const int Capacity = 256;
+        private const int Capacity = 512;
         private const float PostCaptureSeconds = 2f;
         private static readonly string[] HookNames = Enum.GetNames(typeof(CameraHook));
         private readonly string[] _history = new string[Capacity];
@@ -37,6 +37,9 @@ namespace LumaLens.Runtime
         private bool _inputFailed;
         private bool _capturing;
         private bool _profile;
+        private float _detailUntil;
+        private float _nextAutoCapture;
+        private int _lastDetailFrame = -1;
         internal bool Active => _capturing || Verbose || _profile;
         private bool Verbose => _settings.Verbose.Value;
 
@@ -47,12 +50,40 @@ namespace LumaLens.Runtime
             _input = input;
         }
 
+        internal bool Detailed(float now) => Active && now < _detailUntil;
+
+        internal void Focus(float now, float duration = 0.65f)
+        {
+            if (Active)
+                _detailUntil = Math.Max(_detailUntil, now + duration);
+        }
+
         internal bool SampleDue(float now)
         {
-            if (!Active || now < _sampleAt)
+            if (!Active)
+                return false;
+            if (Detailed(now))
+            {
+                if (_lastDetailFrame == Time.frameCount)
+                    return false;
+                _lastDetailFrame = Time.frameCount;
+                return true;
+            }
+            if (now < _sampleAt)
                 return false;
             _sampleAt = now + 0.25f;
             return true;
+        }
+
+        internal void RetainDiscontinuity(float now, string source, float degrees)
+        {
+            if (!Active || now < _nextAutoCapture)
+                return;
+            _nextAutoCapture = now + 12f;
+            Focus(now);
+            Event($"Large heading change ({source}): {degrees:F1}° in one frame.");
+            if (_capturing && !_saveAt.HasValue)
+                _saveAt = now + 0.8f;
         }
 
         internal void Event(string message, bool routine = false)
