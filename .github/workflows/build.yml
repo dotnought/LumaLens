@@ -33,6 +33,8 @@ jobs:
           dotnet build LumaLens.sln -c Development --no-restore -p:ContinuousIntegrationBuild=true
       - name: Run tests
         run: dotnet test LumaLens.sln -c Release --no-build --no-restore
+      - name: Check offline inspector script
+        run: sed -n '/^<script>$/,/^<\/script>/p' src/LumaLens/Development/SessionViewer.html | sed '1d;$d' | node --check
       - name: Install Mono for runtime verification
         run: |
           if ! command -v mono >/dev/null || [[ ! -f /usr/lib/mono/4.5/Facades/netstandard.dll ]]; then

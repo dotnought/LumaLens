@@ -56,8 +56,7 @@ const files = new Map();
 let chunks=[], starts=new Map(), rows=[], cameras=[], visuals=[], current=0, url="", selection=0, loadId=0;
 const read = async path => files.has(path) ? files.get(path).text() : "";
 function parse(text) {
-  return text.split("
-").filter(Boolean).flatMap(line => {
+  return text.split("\n").filter(Boolean).flatMap(line => {
     try {return [JSON.parse(line)]} catch {return []}
   });
 }
@@ -71,7 +70,7 @@ async function start() {
     const path=file.webkitRelativePath.split("/").slice(1).join("/");
     files.set(path,file);
   }
-  chunks=[...files.keys()].filter(x=>/^timeline/d+.ndjson$/.test(x)).sort();
+  chunks=[...files.keys()].filter(x=>/^timeline\/\d+\.ndjson$/.test(x)).sort();
   el("segment").replaceChildren(...chunks.map((x,i)=>new Option(x,i)));
   const manifest=parse(await read("session.json"))[0];
   const summary=parse(await read("summary.json"))[0];
@@ -83,8 +82,7 @@ async function start() {
 async function first(i) {
   if (!starts.has(i)) {
     const file=files.get(chunks[i]);
-    starts.set(i,parse((await file.slice(0,8192).text()).split("
-")[0])[0]?.t ?? 0);
+    starts.set(i,parse((await file.slice(0,8192).text()).split("\n")[0])[0]?.t ?? 0);
   }
   return starts.get(i);
 }
