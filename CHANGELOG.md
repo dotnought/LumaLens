@@ -2,6 +2,22 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.0.13
+
+### What's New
+
+- Use six spatial point-ray feelers around the current camera orbit, with the angles, scheduling, and linear blend law of the inspected Lyra revision. The v1.0.11 solver continues to enforce hard clearance.
+- Anchor the soft rays inside a verified local-player capsule or character controller. When the body, anchor, or hard interval cannot be verified, use baseline clearance for that frame.
+- Development telemetry distinguishes hard clearance, the soft aggregate, the final applied fraction, and each ray's status. The original F1 keys, ranges, and defaults carry over.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. Keep v1.0.11 as the validated stable release. Turning off **PredictiveCollisionAvoidance** restores that version's collision behavior.
+
+### Known Issues
+
+The downward feeler can hit real floor geometry at a shallow angle and long zoom, even while stationary. Sudden hard contacts still clamp immediately. The implementation has deterministic and modeled verification, with live Unity behavior still pending.
+
 ## 1.0.12
 
 ### What's New

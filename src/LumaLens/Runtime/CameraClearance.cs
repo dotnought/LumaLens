@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace LumaLens.Runtime
 {
-    internal sealed class CameraClearance
+    internal sealed partial class CameraClearance
     {
         private const float MinimumDistance = 0.02f;
         private const float PlaneHalfDepth = 0.006f;
@@ -22,29 +22,28 @@ namespace LumaLens.Runtime
         private readonly Type? _npc = GameTypes.GameType("NPCHealth");
         private readonly int _terrain = LayerMask.NameToLayer("Terrain");
         private float _distance = float.NaN;
-        private float _predictiveDistance = float.NaN;
-        private Vector3 _previousPivot;
-        private Vector3 _previousOffset;
-        private bool _hasMotionSample;
         private int _cacheIndex;
 
         internal int Mask => _terrain >= 0 ? (1 << _terrain) | 1 : 0;
 
         internal void Reset()
         {
-            _distance = _predictiveDistance = float.NaN;
-            _hasMotionSample = false;
+            _distance = float.NaN;
+            ResetPrediction(PredictionState.ScopeReset);
         }
 
         internal void ForgetLevel()
         {
             Reset();
+            _body = null;
+            _bodyOwner = _bodyTarget = null;
+            _bodyRetryFrame = 0;
             Array.Clear(_classified, 0, _classified.Length);
             Array.Clear(_transitionClassified, 0, _transitionClassified.Length);
         }
 
         internal float Resolve(Camera camera, Vector3 pivot, Vector3 backward, float desired, Transform? player,
-            Transform? target, float dt, float recovery, bool predictive, float inward
+            Transform? target, float dt, float recovery, bool predictive, float inward, int predictionRevision
 #if LUMALENS_DEV
             , out ClearanceReport report
 #endif
@@ -77,21 +76,8 @@ namespace LumaLens.Runtime
                 baseline = Mathf.Max(result.ClearStart, baseline);
             _distance = baseline < desired ? baseline : float.NaN;
 
-            var soft = desired;
-            var effective = baseline;
-            if (predictive)
-            {
-                soft = Predict(pivot, backward * desired, desired, rotation, localCenter, extent, player, target,
-                    dt, CameraMath.Finite(result.ClearStart));
-                effective = CameraMath.PredictiveDistance(safe, result.ClearStart, soft,
-                    CameraMath.Finite(_predictiveDistance) ? _predictiveDistance : baseline, dt, inward, recovery);
-                _predictiveDistance = effective;
-            }
-            else
-            {
-                _hasMotionSample = false;
-                _predictiveDistance = float.NaN;
-            }
+            var effective = Predict(result, query.VisibilityUnknown, baseline, desired, pivot, camera.transform.position,
+                rotation * Vector3.right, player, target, dt, recovery, predictive, inward, predictionRevision);
 #if LUMALENS_DEV
             var rayBound = result.Limit == OrbitLimit.Visibility ||
                 (visibility < desired && float.IsNaN(result.ClearStart));
@@ -99,53 +85,16 @@ namespace LumaLens.Runtime
             var collider = result.Limit == OrbitLimit.EndOverlap || result.Limit == OrbitLimit.NoClearPose
                 ? query.PoseBlocker : hit.collider;
             var probeStart = float.IsNaN(result.ClearStart) ? minimum : result.ClearStart;
+            var recoveryTarget = CameraMath.Finite(_predictionReport.Aggregate) ? desired * _predictionReport.Aggregate : safe;
             report = new ClearanceReport(result.Limit, collider,
                 hit.point, hit.normal, rayBound ? query.VisibilityContact : query.SweepContact,
                 query.Ignored, query.IgnoredCollider, Mask, desired, safe, effective,
                 pivot + query.NearOffset + backward * minimum, pivot + query.NearOffset + backward * probeStart,
                 float.IsNaN(result.ClearStart) ? 0f : Mathf.Max(0f, visibility - probeStart),
-                extent, rotation, near, effective < Mathf.Min(safe, soft), query.InitialEye, query.InitialPlane, result.ClearStart,
-                visibility, query.VisibilityUnknown, query.PoseChecks, query.PoseBlocker, soft, baseline);
+                extent, rotation, near, effective < recoveryTarget, query.InitialEye, query.InitialPlane, result.ClearStart,
+                visibility, query.VisibilityUnknown, query.PoseChecks, query.PoseBlocker, baseline, _predictionReport);
 #endif
             return effective;
-        }
-
-        private float Predict(Vector3 pivot, Vector3 offset, float desired, Quaternion rotation, Vector3 near,
-            Vector3 extent, Transform? player, Transform? target, float dt, bool currentPathKnown)
-        {
-            var pivotStep = pivot - _previousPivot;
-            var offsetStep = offset - _previousOffset;
-            var hasMotion = _hasMotionSample;
-            (_previousPivot, _previousOffset, _hasMotionSample) = (pivot, offset, true);
-            if (!hasMotion || !currentPathKnown || dt <= 0f || dt > 0.12f ||
-                pivotStep.sqrMagnitude > 4f || offsetStep.sqrMagnitude > 9f)
-                return desired;
-
-            // Lyra's secondary feelers inform the soft limit only. Use two
-            // time slices of the requested orbit around its current pose, so
-            // stationary cameras do not contract merely for having a wall nearby.
-            var lookAhead = 0.22f / Mathf.Max(0.004f, dt);
-            var pivotLead = Vector3.ClampMagnitude(pivotStep * lookAhead, 1.25f);
-            var orbitLead = Vector3.ClampMagnitude(offsetStep * lookAhead, Mathf.Min(2.5f, desired * 0.33f));
-            if (pivotLead.sqrMagnitude + orbitLead.sqrMagnitude < 0.0016f)
-                return desired;
-
-            var nearFeeler = Feeler(0.5f, 1f);
-            var farFeeler = Feeler(1f, 0.75f);
-            return Mathf.Min(nearFeeler, farFeeler);
-
-            float Feeler(float fraction, float weight)
-            {
-                var futureOffset = offset + orbitLead * fraction;
-                var futureDistance = futureOffset.magnitude;
-                var futureDirection = futureOffset / futureDistance;
-                var futureRotation = Quaternion.FromToRotation(offset, futureOffset) * rotation;
-                var future = new OrbitQuery(this, pivot + pivotLead * fraction, futureDirection, futureRotation * near,
-                    extent, futureRotation, player, target);
-                var visibility = future.Visibility(futureDistance);
-                var result = OrbitClearance.Solve(ref future, Mathf.Min(near.z, futureDistance), futureDistance, visibility);
-                return CameraMath.FeelerDistance(desired, futureDistance, result, weight);
-            }
         }
 
         private struct OrbitQuery : IOrbitCollision
@@ -170,8 +119,8 @@ namespace LumaLens.Runtime
             internal Collider? InitialPlane;
             internal Collider? PoseBlocker;
             internal int PoseChecks;
-            internal bool VisibilityUnknown;
 #endif
+            internal bool VisibilityUnknown;
 
             internal OrbitQuery(CameraClearance owner, Vector3 pivot, Vector3 backward, Vector3 nearOffset,
                 Vector3 extent, Quaternion rotation, Transform? player, Transform? target) : this()
@@ -194,8 +143,8 @@ namespace LumaLens.Runtime
                 // Visibility is a point ray from the focus. Its first real hit
                 // bounds the search even if a clear camera pose exists beyond it.
                 var reach = Cast(_pivot, 0f, desired, QueryKind.Visibility, out var hit);
-#if LUMALENS_DEV
                 VisibilityUnknown = float.IsNaN(reach);
+#if LUMALENS_DEV
                 VisibilityHit = hit;
                 if (hit.collider != null)
                     VisibilityContact = hit.distance;
@@ -437,14 +386,14 @@ namespace LumaLens.Runtime
         internal readonly bool VisibilityUnknown;
         internal readonly int PoseChecks;
         internal readonly Collider? PoseBlocker;
-        internal readonly float Soft;
+        internal readonly PredictionReport Prediction;
         internal readonly float Baseline;
 
         internal ClearanceReport(OrbitLimit limit, Collider? collider, Vector3 point, Vector3 normal, float hitDistance,
             CameraClearance.Blocker ignored, Collider? ignoredCollider, int mask, float desired, float safe,
             float effective, Vector3 center, Vector3 probeStart, float probeLength, Vector3 extent,
             Quaternion rotation, float near, bool recovering, Collider? eyeOverlap, Collider? planeOverlap, float clearStart,
-            float visibilityLimit, bool visibilityUnknown, int poseChecks, Collider? poseBlocker, float soft, float baseline)
+            float visibilityLimit, bool visibilityUnknown, int poseChecks, Collider? poseBlocker, float baseline, PredictionReport prediction)
         {
             Blocked = safe < desired;
             Reason = limit.ToString();
@@ -474,7 +423,7 @@ namespace LumaLens.Runtime
             VisibilityUnknown = visibilityUnknown;
             PoseChecks = poseChecks;
             PoseBlocker = poseBlocker;
-            Soft = soft;
+            Prediction = prediction;
             Baseline = baseline;
         }
     }

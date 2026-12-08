@@ -581,7 +581,7 @@ namespace LumaLens.Runtime
                 var distance = _clearance.Resolve(renderer, pivot, direction, desired,
                     _activePlayer != null ? _activePlayer.transform : null, _scopeTarget,
                     Time.unscaledDeltaTime, _settings.DistanceRecoveryDuration.Value,
-                    _settings.PredictiveCollisionAvoidance.Value, _settings.DistanceInwardDuration.Value
+                    _settings.PredictiveCollisionAvoidance.Value, _settings.DistanceInwardDuration.Value, _settings.PredictionRevision
 #if LUMALENS_DEV
                     , out var report
 #endif
@@ -1149,7 +1149,7 @@ namespace LumaLens.Runtime
                 ? $"{Identity(report.Collider)}/layer {report.Collider.gameObject.layer}" : "none";
             return $"clearance={report.Reason}, mask=0x{report.Mask:X}, hit={collider}, hitDistance={report.HitDistance:F3}, " +
                 $"ignored={report.Ignored}, nearPlane={report.Extent:F3}, desired={report.Desired:F3}, safe={report.Safe:F3}, " +
-                $"soft={report.Soft:F3}, effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
+                $"soft={report.Prediction.Soft:F3}, prediction={report.Prediction.State}, effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
                 $"desiredPosition={_desiredPosition:F3}, effectivePosition={_effectivePosition:F3}.";
         }
 
@@ -1169,8 +1169,34 @@ namespace LumaLens.Runtime
                 $"\"halfExtents\":{DiagnosticJson.V(report.Extent)},\"rotation\":{DiagnosticJson.Q(report.Rotation)}," +
                 $"\"pivot\":{DiagnosticJson.V(_clearancePivot)},\"desiredPosition\":{DiagnosticJson.V(_desiredPosition)},\"effectivePosition\":{DiagnosticJson.V(_effectivePosition)}," +
                 $"\"desired\":{DiagnosticJson.N(report.Desired)},\"safe\":{DiagnosticJson.N(report.Safe)},\"effective\":{DiagnosticJson.N(report.Effective)}," +
-                $"\"predictiveLimit\":{DiagnosticJson.N(report.Soft)},\"baselineDistance\":{DiagnosticJson.N(report.Baseline)}," +
+                $"\"predictiveLimit\":{DiagnosticJson.N(report.Desired * report.Prediction.Aggregate)},\"baselineDistance\":{DiagnosticJson.N(report.Baseline)}," +
+                $"\"prediction\":{PredictionFields(report)}," +
                 $"\"recovering\":{(report.Recovering ? "true" : "false")}}}";
+        }
+
+        private string PredictionFields(ClearanceReport report)
+        {
+            var prediction = report.Prediction;
+            var body = _diagnostics.ColliderId(prediction.Body);
+            var builder = new System.Text.StringBuilder(560);
+            builder.Append($"{{\"state\":\"{prediction.State}\",\"previous\":\"{prediction.PreviousState}\"," +
+                $"\"anchor\":{(body == 0 ? "null" : DiagnosticJson.V(prediction.Anchor))},\"body\":{body}," +
+                $"\"hard\":{DiagnosticJson.N(report.Safe / report.Desired)},\"soft\":{DiagnosticJson.N(prediction.Soft)}," +
+                $"\"aggregate\":{DiagnosticJson.N(prediction.Aggregate)},\"applied\":{DiagnosticJson.N(report.Effective / report.Desired)},\"rays\":[");
+            if (prediction.Samples is { } samples)
+            {
+                for (var i = 1; i < samples.Length; i++)
+                {
+                    var ray = LyraPrediction.Channel(i);
+                    var sample = samples[i];
+                    if (i > 1)
+                        builder.Append(',');
+                    builder.Append($"{{\"id\":{i},\"angles\":[{ray.Pitch},{ray.Yaw}],\"status\":\"{sample.Status}\"," +
+                        $"\"countdown\":{sample.Countdown},\"fraction\":{DiagnosticJson.N(sample.Fraction)}," +
+                        $"\"blocker\":{_diagnostics.ColliderId(sample.Blocker)}}}");
+                }
+            }
+            return builder.Append("]}").ToString();
         }
 
         private CameraPerspective? ProjectedSnapshot(CameraPerspective native, ViewUse use)

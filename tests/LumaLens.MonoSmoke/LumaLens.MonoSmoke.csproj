@@ -15,6 +15,7 @@
     <Compile Include="../../src/LumaLens/Core/CameraContinuity.cs" Link="CameraContinuity.cs" />
     <Compile Include="../../src/LumaLens/Core/CameraMath.cs" Link="CameraMath.cs" />
     <Compile Include="../../src/LumaLens/Core/OrbitClearance.cs" Link="OrbitClearance.cs" />
+    <Compile Include="../../src/LumaLens/Core/LyraPrediction.cs" Link="LyraPrediction.cs" />
     <Compile Include="../../src/LumaLens/Core/ContextRules.cs" Link="ContextRules.cs" />
   </ItemGroup>
   <Target Name="RequireBepInExCore" BeforeTargets="ResolveAssemblyReferences">

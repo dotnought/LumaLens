@@ -55,31 +55,6 @@ namespace LumaLens.Core
             return safe - blended < 0.01f ? safe : blended;
         }
 
-        internal static float FeelerDistance(float desired, float predictedDesired, OrbitClearanceResult predicted, float weight)
-        {
-            // Require a certified clear interval ending at a measured contact.
-            // Origin overlap or an inconclusive forecast cannot pull the camera in.
-            if ((predicted.Limit != OrbitLimit.SweptContact && predicted.Limit != OrbitLimit.Visibility) ||
-                !Finite(predicted.ClearStart) ||
-                predicted.Distance <= predicted.ClearStart || predictedDesired <= 0f)
-                return desired;
-            return desired * (1f - weight * (1f - predicted.Distance / predictedDesired));
-        }
-
-        internal static float PredictiveDistance(float hard, float clearStart, float soft, float previous,
-            float seconds, float inwardDuration, float outwardDuration)
-        {
-            var floor = Finite(clearStart) ? Math.Min(clearStart, hard) : 0f;
-            var target = (float)Clamp(soft, floor, hard);
-            if (!Finite(previous))
-                return target;
-
-            var next = target < previous && inwardDuration > 0f
-                ? target + (previous - target) * (float)Math.Exp(-3d * Math.Max(0f, seconds) / inwardDuration)
-                : RecoverDistance(target, target, previous, seconds, outwardDuration);
-            return (float)Clamp(next, floor, hard);
-        }
-
         internal static float RelativeAngle(float viewingAngle, float baseAngle, float vanillaLimit)
         {
             var combined = UsesNegativeOrbit(baseAngle) ? viewingAngle - 90f : 90f - viewingAngle;
