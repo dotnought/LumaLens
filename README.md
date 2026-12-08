@@ -18,7 +18,7 @@ Luma Lens opens up the existing camera controls in **Luma Island**. Bring the ca
 - **A steady perspective through ordinary interactions.** Inventory, dialogue, and other compatible menus keep the view you chose.
 - **Adjustable keyboard and controller controls.** Rebind zoom, set its range and speed, and adjust the camera angles and framing from F1.
 
-Newer pre-releases include optional native camera handoffs for active fishing and building placement. Those handoffs are pending gameplay validation. [Release notes](https://github.com/dotnought/LumaLens/releases)
+The v1.0.6 pre-release introduces optional native camera handoffs for active fishing and building placement. See the release notes for gameplay validation status. [Release notes](https://github.com/dotnought/LumaLens/releases)
 
 ## Around the island
 

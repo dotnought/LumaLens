@@ -84,8 +84,11 @@ def render(tag, commit, docs_commit, stable, development, historical):
     configuration = sections.get("Configuration")
     if configuration:
         guide = guide.replace("\n## Uninstall", "\n" + configuration + "\n\n## Uninstall")
+    classification = "Originally published as a pre-release"
+    if historical:
+        classification = "Stable release" if stable else "Pre-release"
     values = dict(
-        TAG=tag, CLASSIFICATION="Stable release" if stable else "Pre-release",
+        TAG=tag, CLASSIFICATION=classification,
         SOURCE_URL=f"{REPO_URL}/tree/{commit}", CHANGES=sections["What's New"],
         FEATURES=sections.get("Features") or doc("features"),
         PLAYING=guide,
