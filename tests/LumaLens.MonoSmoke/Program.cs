@@ -68,8 +68,15 @@ namespace LumaLens.MonoSmoke
 
             var plugin = module.GetType("LumaLens.Plugin");
             var metadata = plugin.CustomAttributes.Single(attribute => attribute.AttributeType.FullName == "BepInEx.BepInPlugin");
+            var displayVersion = (string)plugin.Fields.Single(field => field.Name == "Version").Constant;
+            var loaderVersion = displayVersion.Split('-')[0];
+            var informationalVersion = definition.CustomAttributes.Single(attribute =>
+                attribute.AttributeType.FullName == "System.Reflection.AssemblyInformationalVersionAttribute");
             Require((string)metadata.ConstructorArguments[0].Value == "io.github.dotnought.lumalens" &&
-                (string)metadata.ConstructorArguments[2].Value == definition.Name.Version.ToString(3),
+                (string)metadata.ConstructorArguments[2].Value == loaderVersion &&
+                loaderVersion == definition.Name.Version.ToString(3) &&
+                (string)informationalVersion.ConstructorArguments[0].Value is string assemblyDisplay &&
+                assemblyDisplay.Split('+')[0] == displayVersion,
                 "The BepInEx plugin GUID and plugin/assembly versions must match the installation contract.");
             Require(development || flavor == "Release", $"Unknown build flavor {flavor}.");
             Require((string)plugin.Fields.Single(field => field.Name == "BuildType").Constant == flavor &&
@@ -99,6 +106,11 @@ namespace LumaLens.MonoSmoke
 
             var bepInEx = Assembly.LoadFrom(Path.Combine(bepInExCore, "BepInEx.dll"));
             Require(bepInEx.GetName().Version == new Version(5, 4, 23, 6), "Expected BepInEx 5.4.23.6.");
+            var loaderAttribute = bepInEx.GetType("BepInEx.BepInPlugin", throwOnError: true);
+            var registration = Activator.CreateInstance(loaderAttribute,
+                metadata.ConstructorArguments.Select(argument => argument.Value).ToArray());
+            Require(Equals(loaderAttribute.GetProperty("Version")?.GetValue(registration), new Version(loaderVersion)),
+                "BepInEx failed to parse the plugin version.");
             Console.WriteLine($"Auditing APIs against {bepInEx.FullName} and {harmony.FullName}.");
 
             var runtimeModule = Assembly.LoadFrom(Path.GetFullPath(path)).ManifestModule;

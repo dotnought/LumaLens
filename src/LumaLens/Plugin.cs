@@ -8,13 +8,14 @@ using UnityEngine.SceneManagement;
 
 namespace LumaLens
 {
-    [BepInPlugin(Id, Name, Version)]
+    [BepInPlugin(Id, Name, LoaderVersion)]
     [BepInDependency("com.bepis.bepinex.configurationmanager", BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Id = "io.github.dotnought.lumalens";
         public const string Name = "Luma Lens";
-        public const string Version = "1.0.14";
+        public const string Version = "1.1.0-rc1";
+        public const string LoaderVersion = "1.1.0";
 #if LUMALENS_DEV
         internal const string BuildType = "Development";
 #else

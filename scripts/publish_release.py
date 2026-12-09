@@ -11,7 +11,7 @@ import tempfile
 import time
 from zipfile import ZipFile
 
-from release_notes import package_name, render
+from release_notes import VERSION_TAG, package_name, render
 
 INSTALL_DLL = "BepInEx/plugins/LumaLens/LumaLens.dll"
 
@@ -165,6 +165,8 @@ def main():
     args = parser.parse_args()
     if args.historical_stable and not args.historical:
         parser.error("--historical-stable requires --historical.")
+    if not VERSION_TAG.fullmatch(args.tag):
+        parser.error("Expected a version tag such as v1.2.3 or v1.2.3-rc1.")
     if not args.historical and not args.development:
         parser.error("Automated releases require both build flavors.")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.repo):

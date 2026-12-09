@@ -9,12 +9,22 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs"
 PROJECT = ROOT / "src" / "LumaLens"
-VERSION_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+VERSION_NUMBER = r"(?:0|[1-9][0-9]*)"
+BASE_VERSION = rf"{VERSION_NUMBER}\.{VERSION_NUMBER}\.{VERSION_NUMBER}"
+VERSION_SUFFIX = r"(?:-rc[1-9][0-9]*)?"
+VERSION_TAG = re.compile(rf"v(?P<base>{BASE_VERSION}){VERSION_SUFFIX}")
 REPO_URL = "https://github.com/dotnought/LumaLens"
 
 
+def numeric_version(tag):
+    match = VERSION_TAG.fullmatch(tag)
+    if not match:
+        raise ValueError(f"Expected a tag such as v1.2.3 or v1.2.3-rc1, received {tag!r}.")
+    return match["base"]
+
+
 def package_name(tag, development):
-    version = tuple(map(int, tag[1:].split(".")))
+    version = tuple(map(int, numeric_version(tag).split(".")))
     if version < (1, 0, 12):
         suffix = "-dev" if development else ""
     else:
@@ -23,10 +33,9 @@ def package_name(tag, development):
 
 
 def release_sections(tag):
-    if not VERSION_TAG.fullmatch(tag):
-        raise ValueError(f"Expected a version tag such as v1.2.3, received {tag!r}.")
+    numeric_version(tag)
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    blocks = re.split(r"^## ([0-9]+\.[0-9]+\.[0-9]+)[ \t]*$", changelog, flags=re.M)
+    blocks = re.split(rf"^## ({BASE_VERSION}{VERSION_SUFFIX})[ \t]*$", changelog, flags=re.M)
     matches = [block for version, block in zip(blocks[1::2], blocks[2::2]) if version == tag[1:]]
     if len(matches) != 1:
         raise ValueError(f"CHANGELOG.md must contain exactly one section for {tag}.")
@@ -47,8 +56,11 @@ def validate_version(tag):
     version = ET.parse(PROJECT / "LumaLens.csproj").findtext("PropertyGroup/Version")
     plugin = (PROJECT / "Plugin.cs").read_text(encoding="utf-8")
     constants = re.findall(r'\bconst string Version\s*=\s*"([^"]+)"\s*;', plugin)
+    loader_constants = re.findall(r'\bconst string LoaderVersion\s*=\s*"([^"]+)"\s*;', plugin)
     if tag[1:] != version or constants != [version]:
         raise ValueError(f"Tag {tag} does not match the project version {version!r} and plugin version {constants!r}.")
+    if loader_constants != [numeric_version(tag)]:
+        raise ValueError(f"BepInEx LoaderVersion must equal {numeric_version(tag)}.")
     return sections
 
 
