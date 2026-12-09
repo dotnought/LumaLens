@@ -156,7 +156,7 @@ namespace LumaLens.Core
 
     internal interface ICandidateWorld
     {
-        OrbitClearanceResult Query(in CandidatePose pose, out bool visibilityUnknown);
+        OrbitClearanceResult Query(in CandidatePose pose, out bool queryUnknown);
         void Observe(int index, FeelerStatus status, int countdown, float fraction, in CandidatePose pose);
     }
 
@@ -286,8 +286,8 @@ namespace LumaLens.Core
         internal float Apply(float desired, float baseline, OrbitClearanceResult hard) =>
             Math.Min(hard.Distance, Math.Max(hard.ClearStart, Math.Min(baseline, desired - Correction)));
 
-        internal static bool Certified(OrbitClearanceResult hard, float desired, bool visibilityUnknown) =>
-            !visibilityUnknown && hard.Limit != OrbitLimit.NoClearPose &&
+        internal static bool Certified(OrbitClearanceResult hard, float desired, bool queryUnknown) =>
+            !queryUnknown && hard.Limit != OrbitLimit.NoClearPose &&
             hard.Limit != OrbitLimit.PoseQuerySaturated && hard.Limit != OrbitLimit.SweepQuerySaturated &&
             CameraMath.Finite(desired) && desired > 0f && CameraMath.Finite(hard.Distance) &&
             CameraMath.Finite(hard.ClearStart) && hard.ClearStart >= 0f &&

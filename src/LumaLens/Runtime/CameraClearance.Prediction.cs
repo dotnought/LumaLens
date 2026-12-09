@@ -24,7 +24,7 @@ namespace LumaLens.Runtime
 #endif
         }
 
-        private float Predict(OrbitClearanceResult hard, bool visibilityUnknown, float baseline, float desired,
+        private float Predict(OrbitClearanceResult hard, bool queryUnknown, float baseline, float desired,
             in OrbitCommand command, Vector3 localCenter, Vector3 extent, Transform? player, Transform? target,
             float dt, float recovery, bool enabled, float inward, int revision)
         {
@@ -40,7 +40,7 @@ namespace LumaLens.Runtime
                 (_predictionRevision, _predictivePlayer, _predictiveTarget) = (revision, player, target);
                 ResetPrediction(PredictionState.ScopeReset);
             }
-            if (!LyraPrediction.Certified(hard, desired, visibilityUnknown))
+            if (!LyraPrediction.Certified(hard, desired, queryUnknown))
             {
                 ResetPrediction(PredictionState.UnverifiedHard);
                 _prediction.Begin(Time.frameCount, default);
@@ -78,14 +78,14 @@ namespace LumaLens.Runtime
             internal CandidateWorld(CameraClearance owner, Vector3 localCenter, Vector3 extent, Transform? player, Transform? target) : this() =>
                 (_owner, _localCenter, _extent, _player, _target) = (owner, localCenter, extent, player, target);
 
-            public OrbitClearanceResult Query(in CandidatePose pose, out bool visibilityUnknown)
+            public OrbitClearanceResult Query(in CandidatePose pose, out bool queryUnknown)
             {
                 // Small remaining arcs can make two channels reach the same pose.
                 if (_lastPose.Distance == pose.Distance &&
                     (_lastPose.Pivot - pose.Pivot).LengthSquared == 0f &&
                     (_lastPose.Backward - pose.Backward).LengthSquared == 0f)
                 {
-                    visibilityUnknown = _lastUnknown;
+                    queryUnknown = _lastUnknown;
                     return _lastResult;
                 }
                 // A point-ray miss cannot certify a camera-sized pose.
@@ -95,8 +95,8 @@ namespace LumaLens.Runtime
                 var probe = new OrbitQuery(_owner, pivot, backward, rotation * _localCenter, _extent, rotation, _player, _target);
                 var visibility = probe.Visibility(pose.Distance);
                 var result = OrbitClearance.Solve(ref probe, Mathf.Min(_localCenter.z, pose.Distance), pose.Distance, visibility);
-                visibilityUnknown = probe.VisibilityUnknown;
-                (_lastPose, _lastResult, _lastUnknown) = (pose, result, visibilityUnknown);
+                queryUnknown = probe.Uncertain;
+                (_lastPose, _lastResult, _lastUnknown) = (pose, result, queryUnknown);
 #if LUMALENS_DEV
                 _blocker = result.Limit == OrbitLimit.Visibility ? probe.VisibilityHit.collider :
                     result.Limit == OrbitLimit.EndOverlap ? probe.PoseBlocker : probe.SweepHit.collider;

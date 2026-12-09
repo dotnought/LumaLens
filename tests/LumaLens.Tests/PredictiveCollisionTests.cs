@@ -281,7 +281,7 @@ namespace LumaLens.Tests
                 Queries++;
                 if (Failure == 2)
                     throw new InvalidOperationException("Modeled physics failure");
-                unknown = Failure == 1;
+                unknown = false;
                 var back = new Vector3(pose.Backward.X, pose.Backward.Y, pose.Backward.Z);
                 var pivot = new Vector3(pose.Pivot.X, pose.Pivot.Y, pose.Pivot.Z);
                 var right = Vector3.Normalize(Vector3.Cross(-back, Vector3.UnitY));
@@ -313,8 +313,18 @@ namespace LumaLens.Tests
                             visible = Math.Max(0.02f, Math.Min(visible, ray - Skin));
                     }
                 }
-                var orbit = new Model(plane, eye, floor);
-                return OrbitClearance.Solve(ref orbit, Math.Min(pose.Distance, Near), pose.Distance, visible);
+                var orbit = new Model(plane, eye, floor, Failure == 1);
+                var result = OrbitClearance.Solve(ref orbit, Math.Min(pose.Distance, Near), pose.Distance, visible);
+                unknown = orbit.OverlapUnknown;
+                if (Failure == 1)
+                {
+                    // The hard solver still returns a conservative boundary,
+                    // but this result cannot certify a new soft restriction.
+                    Assert.Equal(OrbitLimit.EndOverlap, result.Limit);
+                    Assert.True(unknown);
+                    Assert.True(result.Distance < pose.Distance);
+                }
+                return result;
             }
 
             // Continuous SAT for the translating OBB and recorded AABB.
@@ -372,9 +382,20 @@ namespace LumaLens.Tests
         private struct Model : IOrbitCollision
         {
             private readonly Interval _plane, _eye, _floor;
-            internal Model(Interval plane, Interval eye, Interval floor) => (_plane, _eye, _floor) = (plane, eye, floor);
-            public OrbitPose Pose(float distance) => _plane.Contains(distance) || _eye.Contains(distance) || _floor.Contains(distance)
-                ? OrbitPose.Occupied : OrbitPose.Clear;
+            private readonly bool _saturatedEnd;
+            internal bool OverlapUnknown;
+            internal Model(Interval plane, Interval eye, Interval floor, bool saturatedEnd) : this() =>
+                (_plane, _eye, _floor, _saturatedEnd) = (plane, eye, floor, saturatedEnd);
+            public OrbitPose Pose(float distance)
+            {
+                if (_saturatedEnd && distance >= 5f)
+                {
+                    OverlapUnknown = true;
+                    return OrbitPose.Unknown;
+                }
+                return _plane.Contains(distance) || _eye.Contains(distance) || _floor.Contains(distance)
+                    ? OrbitPose.Occupied : OrbitPose.Clear;
+            }
             public float Sweep(float start, float end) => _plane.Clip(start, _eye.Clip(start, _floor.Clip(start, end)));
         }
     }

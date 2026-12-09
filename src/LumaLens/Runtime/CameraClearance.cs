@@ -74,7 +74,7 @@ namespace LumaLens.Runtime
                 baseline = Mathf.Max(result.ClearStart, baseline);
             _distance = baseline < desired ? baseline : float.NaN;
 
-            var effective = Predict(result, query.VisibilityUnknown, baseline, desired, command, localCenter, extent, player, target,
+            var effective = Predict(result, query.Uncertain, baseline, desired, command, localCenter, extent, player, target,
                 dt, recovery, predictive, inward, predictionRevision);
 #if LUMALENS_DEV
             var rayBound = result.Limit == OrbitLimit.Visibility ||
@@ -90,7 +90,7 @@ namespace LumaLens.Runtime
                 pivot + query.NearOffset + backward * minimum, pivot + query.NearOffset + backward * probeStart,
                 float.IsNaN(result.ClearStart) ? 0f : Mathf.Max(0f, visibility - probeStart),
                 extent, rotation, near, effective < recoveryTarget, query.InitialEye, query.InitialPlane, result.ClearStart,
-                visibility, query.VisibilityUnknown, query.PoseChecks, query.PoseBlocker, baseline, _predictionReport);
+                visibility, query.VisibilityUnknown, query.OverlapUnknown, query.PoseChecks, query.PoseBlocker, baseline, _predictionReport);
 #endif
             return effective;
         }
@@ -119,6 +119,8 @@ namespace LumaLens.Runtime
             internal int PoseChecks;
 #endif
             internal bool VisibilityUnknown;
+            internal bool OverlapUnknown;
+            internal bool Uncertain => VisibilityUnknown || OverlapUnknown;
 
             internal OrbitQuery(CameraClearance owner, Vector3 pivot, Vector3 backward, Vector3 nearOffset,
                 Vector3 extent, Quaternion rotation, Transform? player, Transform? target) : this()
@@ -199,7 +201,10 @@ namespace LumaLens.Runtime
                     if (count < hits.Length)
                         return OrbitPose.Clear;
                     if (hits.Length == MaximumQueryResults)
+                    {
+                        OverlapUnknown = true;
                         return OrbitPose.Unknown;
+                    }
                     Array.Resize(ref _owner._overlaps, hits.Length * 2);
                 }
             }
@@ -382,6 +387,7 @@ namespace LumaLens.Runtime
         internal readonly float ClearStart;
         internal readonly float VisibilityLimit;
         internal readonly bool VisibilityUnknown;
+        internal readonly bool OverlapUnknown;
         internal readonly int PoseChecks;
         internal readonly Collider? PoseBlocker;
         internal readonly PredictionReport Prediction;
@@ -391,11 +397,12 @@ namespace LumaLens.Runtime
             CameraClearance.Blocker ignored, Collider? ignoredCollider, int mask, float desired, float safe,
             float effective, Vector3 center, Vector3 probeStart, float probeLength, Vector3 extent,
             Quaternion rotation, float near, bool recovering, Collider? eyeOverlap, Collider? planeOverlap, float clearStart,
-            float visibilityLimit, bool visibilityUnknown, int poseChecks, Collider? poseBlocker, float baseline, PredictionReport prediction)
+            float visibilityLimit, bool visibilityUnknown, bool overlapUnknown, int poseChecks, Collider? poseBlocker,
+            float baseline, PredictionReport prediction)
         {
             Blocked = safe < desired;
             Reason = limit.ToString();
-            Ambiguous = visibilityUnknown || limit == OrbitLimit.NoClearPose ||
+            Ambiguous = visibilityUnknown || overlapUnknown || limit == OrbitLimit.NoClearPose ||
                 limit == OrbitLimit.PoseQuerySaturated || limit == OrbitLimit.SweepQuerySaturated;
             Collider = collider;
             Point = point;
@@ -419,6 +426,7 @@ namespace LumaLens.Runtime
             ClearStart = clearStart;
             VisibilityLimit = visibilityLimit;
             VisibilityUnknown = visibilityUnknown;
+            OverlapUnknown = overlapUnknown;
             PoseChecks = poseChecks;
             PoseBlocker = poseBlocker;
             Prediction = prediction;

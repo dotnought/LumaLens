@@ -1202,6 +1202,7 @@ namespace LumaLens.Runtime
                 $"\"eyeOverlap\":{_diagnostics.ColliderId(report.EyeOverlap)},\"planeOverlap\":{_diagnostics.ColliderId(report.PlaneOverlap)}," +
                 $"\"clearStart\":{DiagnosticJson.N(report.ClearStart)},\"colliderClass\":{DiagnosticJson.S(report.Collider != null ? "Solid" : null)}," +
                 $"\"visibilityLimit\":{DiagnosticJson.N(report.VisibilityLimit)},\"visibilityUnknown\":{(report.VisibilityUnknown ? "true" : "false")}," +
+                $"\"overlapUnknown\":{(report.OverlapUnknown ? "true" : "false")}," +
                 $"\"poseChecks\":{report.PoseChecks},\"poseBlocker\":{_diagnostics.ColliderId(report.PoseBlocker)}," +
                 $"\"ignoredClass\":{DiagnosticJson.S(report.Ignored.ToString())},\"point\":{DiagnosticJson.V(report.Point)},\"normal\":{DiagnosticJson.V(report.Normal)}," +
                 $"\"contactDistance\":{DiagnosticJson.N(report.HitDistance)},\"near\":{DiagnosticJson.N(report.Near)}," +
