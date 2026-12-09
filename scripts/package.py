@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from release_notes import package_guide, package_name
+from release_notes import CINEMACHINE_LICENSE, package_guide, package_name
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "src" / "LumaLens"
@@ -36,6 +36,7 @@ def main():
         "BepInEx/plugins/LumaLens/LumaLens.dll": binary,
         "README.txt": package_guide(f"v{VERSION}", development).encode("utf-8"),
         "LICENSE": (ROOT / "LICENSE").read_bytes(),
+        CINEMACHINE_LICENSE: (ROOT / "licenses" / CINEMACHINE_LICENSE).read_bytes(),
     }
 
     # BepInEx TypeLoader caches plugin metadata by the DLL's last-write timestamp.

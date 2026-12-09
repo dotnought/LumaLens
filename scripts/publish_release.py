@@ -11,7 +11,7 @@ import tempfile
 import time
 from zipfile import ZipFile
 
-from release_notes import VERSION_TAG, package_name, render
+from release_notes import CINEMACHINE_LICENSE, VERSION_TAG, numeric_version, package_name, render
 
 INSTALL_DLL = "BepInEx/plugins/LumaLens/LumaLens.dll"
 
@@ -67,13 +67,16 @@ def local_assets(path, tag, development):
     files = {file.name: file for file in path.iterdir() if file.is_file()}
     if set(files) != set(expected):
         raise ValueError(f"Expected exactly {', '.join(sorted(expected))}. Found {', '.join(sorted(files))}.")
+    required_members = {INSTALL_DLL, "README.txt", "LICENSE"}
+    if tuple(map(int, numeric_version(tag).split("."))) >= (1, 1, 0):
+        required_members.add(CINEMACHINE_LICENSE)
     for name in zips:
         checksum = files[f"{name}.sha256"].read_text(encoding="ascii").split()
         if checksum != [hash_file(files[name]), name]:
             raise ValueError(f"Checksum verification failed for {name}.")
         with ZipFile(files[name]) as archive:
             members = archive.namelist()
-            if len(members) != 3 or set(members) != {INSTALL_DLL, "README.txt", "LICENSE"} or archive.testzip():
+            if len(members) != len(required_members) or set(members) != required_members or archive.testzip():
                 raise ValueError(f"Unexpected or damaged installation ZIP {name}.")
             dll = archive.read(INSTALL_DLL)
             if dll[:2] != b"MZ" or (b"CameraDiagnostics\0" in dll) != (name == package_name(tag, True)):

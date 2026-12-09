@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace LumaLens.Runtime
 {
-    internal sealed class CameraClearance
+    internal sealed partial class CameraClearance
     {
         private const float MinimumDistance = 0.02f;
         private const float PlaneHalfDepth = 0.006f;
@@ -26,7 +26,12 @@ namespace LumaLens.Runtime
 
         internal int Mask => _terrain >= 0 ? (1 << _terrain) | 1 : 0;
 
-        internal void Reset() => _distance = float.NaN;
+        internal void Reset()
+        {
+            _distance = float.NaN;
+            ResetCinemachine();
+            _mode = null;
+        }
 
         internal void ForgetLevel()
         {
@@ -42,21 +47,9 @@ namespace LumaLens.Runtime
 #endif
             )
         {
-            var rotation = camera.transform.rotation;
-            camera.CalculateFrustumCorners(new Rect(0f, 0f, 1f, 1f), camera.nearClipPlane,
-                Camera.MonoOrStereoscopicEye.Mono, _corners);
-            var min = _corners[0];
-            var max = min;
-            for (var i = 1; i < _corners.Length; i++)
-            {
-                min = Vector3.Min(min, _corners[i]);
-                max = Vector3.Max(max, _corners[i]);
-            }
-            var localCenter = (min + max) * 0.5f;
-            var near = localCenter.z;
-            var extent = (max - min) * 0.5f;
-            extent.z += PlaneHalfDepth;
-            var query = new OrbitQuery(this, pivot, backward, rotation * localCenter, extent, rotation, player, target);
+            var lens = ReadLens(camera);
+            var query = new OrbitQuery(this, pivot, backward, lens.Rotation * lens.Center, lens.Extent, lens.Rotation, player, target);
+            var near = lens.Center.z;
             var minimum = Mathf.Min(near, desired);
             var visibility = query.Visibility(desired);
             var result = OrbitClearance.Solve(ref query, minimum, desired, visibility);
@@ -80,10 +73,46 @@ namespace LumaLens.Runtime
                 query.Ignored, query.IgnoredCollider, Mask, desired, safe, effective,
                 pivot + query.NearOffset + backward * minimum, pivot + query.NearOffset + backward * probeStart,
                 float.IsNaN(result.ClearStart) ? 0f : Mathf.Max(0f, visibility - probeStart),
-                extent, rotation, near, effective < safe, query.InitialEye, query.InitialPlane, result.ClearStart,
+                lens.Extent, lens.Rotation, near, effective < safe, query.InitialEye, query.InitialPlane, result.ClearStart,
                 visibility, query.VisibilityUnknown, query.PoseChecks, query.PoseBlocker);
 #endif
             return effective;
+        }
+
+        private Lens ReadLens(Camera camera)
+        {
+            var rotation = camera.transform.rotation;
+            camera.CalculateFrustumCorners(new Rect(0f, 0f, 1f, 1f), camera.nearClipPlane,
+                Camera.MonoOrStereoscopicEye.Mono, _corners);
+            var min = _corners[0];
+            var max = min;
+            for (var i = 1; i < _corners.Length; i++)
+            {
+                min = Vector3.Min(min, _corners[i]);
+                max = Vector3.Max(max, _corners[i]);
+            }
+            var localCenter = (min + max) * 0.5f;
+            var extent = (max - min) * 0.5f;
+            extent.z += PlaneHalfDepth;
+            return new Lens(rotation, localCenter, extent);
+        }
+
+        private readonly struct Lens
+        {
+            internal readonly Quaternion Rotation;
+            internal readonly Vector3 Center;
+            internal readonly Vector3 Extent;
+
+            internal Lens(Quaternion rotation, Vector3 center, Vector3 extent)
+            {
+                Rotation = rotation;
+                Center = center;
+                Extent = extent;
+            }
+
+            internal float Radius => Mathf.Max(ContactSkin,
+                (new Vector3(Mathf.Abs(Center.x), Mathf.Abs(Center.y), Mathf.Abs(Center.z)) + Extent).magnitude) +
+                CinemachineCollision.Epsilon;
         }
 
         private struct OrbitQuery : IOrbitCollision
@@ -170,18 +199,22 @@ namespace LumaLens.Runtime
                 return float.IsNaN(near) || float.IsNaN(body) ? float.NaN : Mathf.Min(near, body);
             }
 
-            private OrbitPose Overlap(Vector3 center, bool plane, out Collider? blocker)
+            internal OrbitPose Overlap(Vector3 center, bool plane, out Collider? blocker, Collider? only = null)
+                => Overlap(center, plane, _extent, _rotation, out blocker, only);
+
+            internal OrbitPose Overlap(Vector3 center, bool plane, Vector3 extent, Quaternion rotation,
+                out Collider? blocker, Collider? only = null)
             {
                 blocker = null;
                 while (true)
                 {
                     var hits = _owner._overlaps;
                     var count = plane
-                        ? Physics.OverlapBoxNonAlloc(center, _extent, hits, _rotation, _owner.Mask, QueryTriggerInteraction.Ignore)
+                        ? Physics.OverlapBoxNonAlloc(center, extent, hits, rotation, _owner.Mask, QueryTriggerInteraction.Ignore)
                         : Physics.OverlapSphereNonAlloc(center, ContactSkin, hits, _owner.Mask, QueryTriggerInteraction.Ignore);
                     for (var i = 0; i < count; i++)
                     {
-                        if (Solid(hits[i]))
+                        if ((only == null || hits[i] == only) && Solid(hits[i]))
                         {
                             blocker = hits[i];
                             return OrbitPose.Occupied;
@@ -196,6 +229,10 @@ namespace LumaLens.Runtime
             }
 
             private float Cast(Vector3 center, float start, float end, QueryKind kind, out RaycastHit contact)
+                => Cast(center, start, end, kind, _backward, _extent, _rotation, out contact);
+
+            internal float Cast(Vector3 center, float start, float end, QueryKind kind, Vector3 direction,
+                Vector3 extent, Quaternion rotation, out RaycastHit contact, bool rawHit = false)
             {
                 contact = default;
                 var length = end - start;
@@ -208,11 +245,11 @@ namespace LumaLens.Runtime
                     hits = _owner._hits;
                     count = kind switch
                     {
-                        QueryKind.NearPlane => Physics.BoxCastNonAlloc(center, _extent, _backward, hits,
-                            _rotation, length, _owner.Mask, QueryTriggerInteraction.Ignore),
-                        QueryKind.Eye => Physics.SphereCastNonAlloc(center, ContactSkin, _backward, hits,
+                        QueryKind.NearPlane => Physics.BoxCastNonAlloc(center, extent, direction, hits,
+                            rotation, length, _owner.Mask, QueryTriggerInteraction.Ignore),
+                        QueryKind.Eye => Physics.SphereCastNonAlloc(center, ContactSkin, direction, hits,
                             length, _owner.Mask, QueryTriggerInteraction.Ignore),
-                        _ => Physics.RaycastNonAlloc(center, _backward, hits, length, _owner.Mask, QueryTriggerInteraction.Ignore)
+                        _ => Physics.RaycastNonAlloc(center, direction, hits, length, _owner.Mask, QueryTriggerInteraction.Ignore)
                     };
                     if (count < hits.Length)
                         break;
@@ -224,23 +261,26 @@ namespace LumaLens.Runtime
                 for (var i = 0; i < count; i++)
                 {
                     var hit = hits[i];
-                    if (!Solid(hit.collider) || hit.distance >= nearest)
+                    if (!Solid(hit.collider) || hit.distance > nearest ||
+                        (hit.distance == nearest && (!rawHit || contact.collider != null)))
                         continue;
                     // A surface touching the focus and facing away from the ray
                     // cannot occlude it. Other ray hits limit even a clear end pose.
-                    if (kind == QueryKind.Visibility && hit.distance <= ContactSkin &&
-                        Vector3.Dot(hit.normal, _backward) > 0f)
+                    if (kind == QueryKind.Visibility && !rawHit && hit.distance <= ContactSkin &&
+                        Vector3.Dot(hit.normal, direction) > 0f)
                         continue;
                     nearest = hit.distance;
                     contact = hit;
                 }
-                if (nearest == length)
+                if (contact.collider == null)
                     return end;
+                if (rawHit)
+                    return start + nearest;
                 var floor = kind == QueryKind.Visibility ? Mathf.Min(MinimumDistance, end) : start;
                 return Mathf.Max(floor, start + nearest - ContactSkin);
             }
 
-            private bool Solid(Collider? collider)
+            internal bool Solid(Collider? collider)
             {
                 var kind = _owner.Classify(collider, _player, _target);
 #if LUMALENS_DEV
@@ -250,7 +290,7 @@ namespace LumaLens.Runtime
                 return kind == CameraClearance.Blocker.Solid;
             }
 
-            private enum QueryKind { Visibility, Eye, NearPlane }
+            internal enum QueryKind { Visibility, Eye, NearPlane }
         }
 
         internal static float NearPlaneRadius(Camera camera, Vector3[] corners)
@@ -376,11 +416,51 @@ namespace LumaLens.Runtime
         internal readonly int PoseChecks;
         internal readonly Collider? PoseBlocker;
 
+        internal readonly CinemachinePlacementResult? Cinemachine;
+        internal readonly Collider? VisualCollider;
+        internal readonly Collider? PhysicalCollider;
+
+        internal ClearanceReport(int mask, float desired, CinemachinePlacementResult result, float near,
+            Vector3 proposedEye, Vector3 nearOffset, Vector3 extent, Quaternion rotation,
+            RaycastHit visibility, Collider? physicalCollider, Collider? endpointCollider,
+            int poseChecks, CameraClearance.Blocker ignored, Collider? ignoredCollider) : this()
+        {
+            Cinemachine = result;
+            VisualCollider = visibility.collider;
+            PhysicalCollider = physicalCollider ?? endpointCollider;
+            Blocked = result.Distance < desired;
+            Reason = result.Fallback != PhysicalFallback.None ? result.Fallback.ToString() :
+                result.Overlap ? "PhysicalOverlap" : result.VisualTarget < desired ? "VisualOcclusion" : "Clear";
+            Ambiguous = result.Endpoint != OrbitPose.Clear || result.CandidatesUnknown ||
+                result.VisibilityUnknown || result.Movement == MovementClearance.Uncertain;
+            Collider = PhysicalCollider ?? VisualCollider;
+            Point = visibility.point;
+            Normal = visibility.normal;
+            HitDistance = VisualCollider == null ? float.NaN : visibility.distance + CinemachineCollision.MinimumCastDistance;
+            Ignored = ignored;
+            IgnoredCollider = ignoredCollider;
+            Mask = mask;
+            Desired = desired;
+            Safe = result.PhysicalTarget;
+            Effective = result.Distance;
+            Center = ProbeStart = proposedEye + nearOffset;
+            ProbeLength = 0f;
+            Extent = extent;
+            Rotation = rotation;
+            Near = near;
+            Recovering = result.Distance < result.PhysicalTarget;
+            ClearStart = float.NaN;
+            VisibilityLimit = result.VisualTarget;
+            VisibilityUnknown = result.VisibilityUnknown;
+            PoseChecks = poseChecks;
+            PoseBlocker = endpointCollider;
+        }
+
         internal ClearanceReport(OrbitLimit limit, Collider? collider, Vector3 point, Vector3 normal, float hitDistance,
             CameraClearance.Blocker ignored, Collider? ignoredCollider, int mask, float desired, float safe,
             float effective, Vector3 center, Vector3 probeStart, float probeLength, Vector3 extent,
             Quaternion rotation, float near, bool recovering, Collider? eyeOverlap, Collider? planeOverlap, float clearStart,
-            float visibilityLimit, bool visibilityUnknown, int poseChecks, Collider? poseBlocker)
+            float visibilityLimit, bool visibilityUnknown, int poseChecks, Collider? poseBlocker) : this()
         {
             Blocked = safe < desired;
             Reason = limit.ToString();

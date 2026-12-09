@@ -14,7 +14,11 @@ See the [installation guide](playing.md) for setup, controls, and access to F1 s
 | **Camera · ExpandedPitch** | On | Extend the vertical range of the existing orbit controls. The game still applies its sensitivity and inversion settings. |
 | **Camera · LowestAngle / HighestAngle** | 5° / 82° | Set manual orbit bounds in degrees below horizontal. Native collision and terrain can still affect the final angle. |
 | **Camera · DynamicObstructionAvoidance** | On | From v1.0.8, shorten gameplay distance along the current view near solid geometry. The selected zoom is kept for when the path clears. |
-| **Camera · DistanceRecoveryDuration** | 0.25 s | Legacy outward recovery time. Zero applies recovery immediately. |
+| **Camera · CameraCollisionMode** | CinemachineStyle | Separates visual obstruction from physical camera contact. Select **Legacy** to use v1.0.11 collision and recovery. Available from v1.1.0-rc1. |
+| **Camera · DistanceInwardDuration** | 0.12 s | Time to apply approximately 99% of an inward visual correction in CinemachineStyle. Zero applies it immediately. Physical clearance always takes priority. |
+| **Camera · DistanceRecoveryDuration** | 0.25 s | Outward recovery. In CinemachineStyle, this is the time to remove approximately 99% of the remaining correction. Legacy uses its original recovery curve. Zero restores distance immediately. |
+| **Camera · MinimumOcclusionTime** | 0 s | How long an obstruction must remain in view before the visual stage responds. |
+| **Camera · CollisionSmoothingTime** | 0 s | How long each Cinemachine stage can hold its closest correction distance before recovering. |
 | **Camera · TerrainPitchStrength** | Legacy | From v1.0.8, this entry is hidden from F1 and has no effect. Native activities use the game’s terrain correction. |
 | **Camera · RestoreAfterScriptedCamera** | On | Restore the selected manual angle when the same local player and camera return to gameplay. Manual pitch preferences are limited to the running game. |
 | **Camera · PreserveCameraDuringInteractions** | On | Hold the selected view through compatible local menus and activities while honoring camera input restrictions. From v1.0.4 onward. |
@@ -26,6 +30,8 @@ See the [installation guide](playing.md) for setup, controls, and access to F1 s
 | **Framing · FullElevationAngle** | 15° | Apply the full lift at this angle below horizontal and at shallower angles. |
 | **Framing · NativePivotAngle** | 45° | Use the native pivot at this angle below horizontal and at steeper angles. Set this higher than **FullElevationAngle**. |
 | **Input · ZoomDuringFishingAndPlacement** | Off | Allow zoom in compatible activities when the activity’s native camera option is off and its input map is verified safe. |
+
+The experimental predictor and its **PredictiveCollisionAvoidance** toggle were removed in v1.1.0-rc1. The existing inward and recovery settings are retained.
 
 From v1.0.8, framing uses the selected physical gameplay pitch when the native orbit hook is verified. It uses the rendered viewing angle as a fallback. The elevation is independent of zoom distance so the camera can keep the same aim point as you zoom. The configured height supplies the full lift when the character collider is unavailable or gives a negligible or negative torso rise.
 

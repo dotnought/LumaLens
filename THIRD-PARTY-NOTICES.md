@@ -1,6 +1,12 @@
 # Third-party references
 
-The Luma Lens ZIP contains only the Luma Lens DLL, its instructions, and its MIT license.
+The Luma Lens ZIP contains the Luma Lens DLL, installation instructions and applicable licenses.
+
+## Adapted source
+
+Parts of the collision pipeline are adapted from Cinemachine 3.1.8, copyright © 2025 Unity Technologies ApS. The source is pinned at `d4eb4f2b90295cdd615a49d5cbbc89f9f0fa46d5`. The adapted portions carry the [Unity Companion Cinemachine Code License](licenses/Unity-Cinemachine.txt), which is included in both ZIPs. The [port notes](docs/cinemachine-port.md) identify the adapted methods.
+
+## Build and installation references
 
 - **BepInEx.Core 5.4.21** and **BepInEx.BaseLib 5.4.20** are MIT-licensed development references from the BepInEx NuGet feed. Installers obtain BepInEx separately. [BepInEx license](https://github.com/BepInEx/BepInEx/blob/master/LICENSE)
 - **HarmonyX 2.9.0** is an MIT-licensed development reference matching the Harmony version bundled with BepInEx 5.4.23.6. [HarmonyX license](https://github.com/BepInEx/HarmonyX/blob/master/LICENSE)

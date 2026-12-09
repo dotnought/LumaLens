@@ -121,11 +121,13 @@ async function show() {
   img.hidden=save.hidden=!url;
   if(url) {img.src=url;save.href=url;save.download=image.path.split("/").pop()}
   el("imageInfo").textContent=url?`Source frame ${image.frame} · ${image.t.toFixed(3)} s · telemetry frame ${image.telemetryFrame} · ${image.displayCamera}`:"This segment has no local image at the selected time.";
-  const id=camera?.clearance?.collider || camera?.clearance?.ignoredCollider;
-  const collider=id ? parse(await read(`colliders/${id}.json`))[0] ?? rows.find(r=>r.type==="collider"&&r.id===id) : null;
+  const c=camera?.clearance, collision=c?.cinemachine;
+  const ids=[...new Set([collision?.physicalCollider,collision?.visualCollider,c?.collider,c?.ignoredCollider].filter(Boolean))];
+  const colliders=await Promise.all(ids.map(async id=>parse(await read(`colliders/${id}.json`))[0] ??
+    rows.find(r=>r.type==="collider"&&r.id===id) ?? {id,metadata:"Unavailable in this folder"}));
   if(token!==selection) return;
-  el("collider").textContent=collider?JSON.stringify(collider,null,2):id?`Collider ${id} has no separate metadata in this folder.`:"No collider at this sample.";
-  draw(camera,collider);
+  el("collider").textContent=colliders.length?JSON.stringify(colliders,null,2):"No collider at this sample.";
+  draw(camera,colliders);
 }
 const corner=(q,v)=>{
   if(!q) return v;
@@ -133,14 +135,14 @@ const corner=(q,v)=>{
   const tx=2*(y*c-z*b),ty=2*(z*a-x*c),tz=2*(x*b-y*a);
   return [a+w*tx+y*tz-z*ty,b+w*ty+z*tx-x*tz,c+w*tz+x*ty-y*tx];
 };
-function draw(camera,collider) {
+function draw(camera,colliders) {
   const canvas=el("space"),ctx=canvas.getContext("2d"),c=camera?.clearance;
   ctx.clearRect(0,0,canvas.width,canvas.height);
   ctx.font="17px system-ui";
   if(!c) {ctx.fillStyle="#b9cfc6";ctx.fillText("No gameplay clearance sample",20,32);return}
   const boxes=[];
   if(c.boxCenter&&c.halfExtents) boxes.push([c.probeStart ?? c.boxCenter,c.halfExtents,c.rotation,"#6fafed"]);
-  if(collider?.boundsCenter) boxes.push([collider.boundsCenter,collider.boundsSize.map(v=>v/2),null,"#ea95d0"]);
+  for(const collider of colliders) if(collider?.boundsCenter) boxes.push([collider.boundsCenter,collider.boundsSize.map(v=>v/2),null,"#ea95d0"]);
   const markers=[[c.pivot,"#eee"],[c.desiredPosition,"#f4cb72"],[c.effectivePosition,"#85e4a9"],[c.collider&&c.normal?.some(n=>n) ? c.point : null,"#f27a73"]].filter(([v])=>v?.every(Number.isFinite));
   for(const [axes,y,title] of [[[0,2],0,"Top (XZ)"],[[0,1],305,"Side (XY)"]]) {
     const pts=markers.map(m=>m[0]);

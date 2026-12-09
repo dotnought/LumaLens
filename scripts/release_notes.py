@@ -13,6 +13,7 @@ VERSION_NUMBER = r"(?:0|[1-9][0-9]*)"
 BASE_VERSION = rf"{VERSION_NUMBER}\.{VERSION_NUMBER}\.{VERSION_NUMBER}"
 VERSION_SUFFIX = r"(?:-rc[1-9][0-9]*)?"
 VERSION_TAG = re.compile(rf"v(?P<base>{BASE_VERSION}){VERSION_SUFFIX}")
+CINEMACHINE_LICENSE = "Unity-Cinemachine.txt"
 REPO_URL = "https://github.com/dotnought/LumaLens"
 
 

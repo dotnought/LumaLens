@@ -2,6 +2,22 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.1.0-rc1
+
+### What's New
+
+- Replace the predictive feelers with the Cinemachine 3 Pull Camera Forward deoccluder and endpoint-based decollider. Visual obstruction and physical collision have separate timing and recovery.
+- With a clear focus and safe camera path, intermediate geometry beside the line of sight no longer restricts the camera just because it intersects a broad-phase query.
+- Add the **CameraCollisionMode** selector. **Legacy** uses the validated v1.0.11 collision solver. The Development build records the visual, physical and fallback decisions separately.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. Existing inward and recovery settings carry over. Both build flavors include the Cinemachine license.
+
+### Known Issues
+
+This is a release candidate pending live gameplay validation. Visual damping can briefly leave the focus behind scenery. Contact at the camera requires immediate clearance, and an obstructed or uncertain path can require a cut to a verified endpoint. v1.0.11 remains the stable release.
+
 ## 1.0.14
 
 ### What's New
