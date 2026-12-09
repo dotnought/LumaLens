@@ -18,24 +18,24 @@ namespace LumaLens.Tests
                 new Vector3(645.473267f, 9.26083851f, 110.480331f);
             var eye = lamp ? new Vector3(575.4103f, 9.987271f, 111.765923f) :
                 new Vector3(638.571655f, 9.966671f, 106.830864f);
-            var earlierEye = lamp ? new Vector3(576.405151f, 9.894053f, 111.6815f) :
-                new Vector3(638.2622f, 10.0076361f, 107.134621f);
             var rotation = lamp ? new Quaternion(.0329654478f, .658310533f, -.0288787428f, .7514697f) :
                 new Quaternion(.0386031643f, .515491843f, -.0232551321f, .8557086f);
             var center = lamp ? new Vector3(582.5f, 8.782845f, 113.5f) : new Vector3(645.5f, 8.782845f, 109.5f);
-            var world = new World(pivot, eye - pivot, rotation) { EarlierEye = earlierEye };
+            var world = new World(pivot, eye - pivot, rotation);
             world.Boxes.Add(new Box(center, new Vector3(.5f)));
             var desired = (eye - pivot).Length();
             var query = new Model(world);
             var legacy = OrbitClearance.Solve(ref query, .3f, desired, desired);
+            var legacySweeps = world.LegacySweeps;
             var rc = Update(new CinemachinePlacement(), ref query, desired);
+            Assert.True(legacySweeps > 0);
             Assert.Equal(OrbitLimit.SweptContact, legacy.Limit);
             Assert.InRange(legacy.Distance, .3f, 1f);
             Assert.Equal(1, rc.Candidates);
             Assert.Equal(desired, rc.VisualTarget);
             Assert.Equal(desired, rc.Distance);
-            Assert.Equal(MovementClearance.Clear, rc.Movement);
-            Assert.Equal(0, world.LegacyCalls);
+            Assert.Equal(OrbitPose.Clear, query.Endpoint(rc.Distance));
+            Assert.Equal(legacySweeps, world.LegacySweeps);
         }
 
         [Fact]
@@ -52,7 +52,6 @@ namespace LumaLens.Tests
                 var rotation = Quaternion.CreateFromYawPitchRoll(MathF.PI, angle, 0f);
                 var world = new World(Vector3.UnitY * pivotHeight, backward, rotation)
                 {
-                    Near = near,
                     LensExtent = new Vector3(near * aspect * .41421f, near * .41421f, .006f),
                     LensCenter = new Vector3(near * .05f, 0f, near)
                 };
@@ -63,8 +62,8 @@ namespace LumaLens.Tests
                 Assert.Equal(desired, rc.Distance, 4);
                 if (pivotHeight == 0f)
                     Assert.Equal(1, rc.Candidates); // Even an initial capsule overlap is not a camera hit.
-                Assert.Equal(OrbitPose.Clear, rc.Endpoint);
-                Assert.Equal(0, world.LegacyCalls);
+                Assert.Equal(OrbitPose.Clear, query.Endpoint(rc.Distance));
+                Assert.Equal(0, world.LegacySweeps);
             }
         }
 
@@ -95,7 +94,7 @@ namespace LumaLens.Tests
         [InlineData("slope", 0f, -.17f, 7.70f, .50f, .10f, .35f, .35f)]
         [InlineData("terrain", 0f, -.124f, 7.70f, 1f, .04f, .85f, 0f)]
         [InlineData("stair", .15f, -.20f, 7.81f, .40f, .12f, .31f, 0f)]
-        public void DampedVisualCorrectionCannotLeaveEyeOrPlaneInsideKnownGeometry(
+        public void LensContactUsesOnlyTheDecolliderResult(
             string label, float x, float y, float z, float ex, float ey, float ez, float tilt)
         {
             var world = Horizontal();
@@ -105,13 +104,19 @@ namespace LumaLens.Tests
             world.Boxes.Add(new Box(new Vector3(x, y, z), new Vector3(ex, ey, ez), tilt));
             Assert.Equal(OrbitPose.Occupied, query.Endpoint(8f));
             var output = Update(pipeline, ref query, 8f, 2, inward: 1f);
-            Assert.True(output.Distance < 8f, label);
-            Assert.Equal(OrbitPose.Clear, query.Endpoint(output.Distance));
-            Assert.True(output.ImmediatePhysicalCorrection);
+            Assert.Equal(output.PhysicalTarget, output.Distance);
+            Assert.Equal(0, world.LegacySweeps);
+            if (label == "wall" || label == "eye")
+            {
+                Assert.True(output.Overlap);
+                Assert.True(output.Distance < output.VisualDistance);
+                Assert.Equal(OrbitPose.Clear, query.Endpoint(output.Distance));
+            }
             if (label == "corner")
             {
-                Assert.Equal(8f, output.VisualTarget);
-                Assert.Equal(PhysicalFallback.EndpointOccupied, output.Fallback);
+                Assert.False(output.Overlap);
+                Assert.Equal(8f, output.Distance);
+                Assert.Equal(OrbitPose.Occupied, query.Endpoint(output.Distance));
             }
         }
 
@@ -142,7 +147,7 @@ namespace LumaLens.Tests
         }
 
         [Fact]
-        public void ASecondPlacementInTheSameFrameStillEnforcesNewPhysicalContact()
+        public void OffAxisEndpointContactDoesNotOverrideRepeatedPlacement()
         {
             var world = Horizontal();
             var query = new Model(world);
@@ -151,13 +156,13 @@ namespace LumaLens.Tests
             Assert.Equal(8f, Update(pipeline, ref query, 8f, 2).Distance);
             world.Boxes.Add(new Box(new Vector3(.31f, .11f, 7.70f), new Vector3(.02f, .03f, .025f)));
             var repeated = Update(pipeline, ref query, 8f, 2);
-            Assert.Equal(PhysicalFallback.EndpointOccupied, repeated.Fallback);
-            Assert.Equal(OrbitPose.Clear, repeated.Endpoint);
-            Assert.True(repeated.ImmediatePhysicalCorrection);
+            Assert.Equal(8f, repeated.Distance);
+            Assert.Equal(OrbitPose.Occupied, query.Endpoint(repeated.Distance));
+            Assert.Equal(0, world.LegacySweeps);
         }
 
         [Fact]
-        public void SaturationAndMovementFailureKeepTheEndpointAndPathCertificationsSeparate()
+        public void SaturationLeavesEndpointUnknownWithoutUsingLegacy()
         {
             var world = Horizontal();
             var query = new Model(world);
@@ -166,18 +171,56 @@ namespace LumaLens.Tests
             var result = Update(pipeline, ref query, 8f);
             Assert.True(result.CandidatesUnknown);
             Assert.True(result.VisibilityUnknown);
-            Assert.Equal(OrbitPose.Unknown, result.Endpoint);
-            Assert.Equal(PhysicalFallback.EndpointUnknown, result.Fallback);
-            world.Saturated = false;
-            world.EarlierEye = new Vector3(-2, 0, 8);
-            world.Boxes.Add(new Box(new Vector3(-1, 0, 8), Vector3.One * .16f));
-            result = Update(pipeline, ref query, 8f, 2);
-            Assert.Equal(PhysicalFallback.MovementBlocked, result.Fallback);
-            Assert.Equal(OrbitPose.Clear, result.Endpoint);
-            Assert.True(result.CameraCut);
-            result = CinemachinePlacement.RecoverFromFailure(ref query, 8f);
-            Assert.Equal(PhysicalFallback.StageFailure, result.Fallback);
-            Assert.Equal(OrbitPose.Clear, result.Endpoint);
+            Assert.Equal(8f, result.Distance);
+            Assert.Equal(OrbitPose.Unknown, query.Endpoint(result.Distance));
+            Assert.Equal(0, world.LegacySweeps);
+        }
+
+        [Fact]
+        public void RecordedVisualAndPhysicalDistancesAreNotReplacedByTheLegacyDistance()
+        {
+            const float intended = 7.839f, visual = 6.884f, physical = 5.231f, radius = .45f;
+            const float inward = .5f, delta = .1f;
+            var query = new LoggedContactQuery();
+            var pipeline = new CinemachinePlacement();
+            pipeline.Resolve(ref query, intended, radius, 1, 1f, delta, 0f, 0f, inward, .25f);
+
+            // Model the two stage outputs at 84.298. Solve the reference damping
+            // equation for the raw ray target, then supply a center-ray physical hit.
+            var rawVisual = intended - (intended - visual) / (1f - MathF.Exp(-4.605170186f * delta / inward));
+            query.VisualHit = rawVisual - CinemachineCollision.MinimumCastDistance + .001f;
+            query.PhysicalHit = physical + radius;
+            var result = pipeline.Resolve(ref query, intended, radius, 2, 1.1f, delta, 0f, 0f, inward, .25f);
+
+            Assert.Equal(visual, result.VisualDistance, 3);
+            Assert.Equal(physical, result.PhysicalTarget, 3);
+            Assert.Equal(physical, result.Distance, 3);
+        }
+
+        private struct LoggedContactQuery : ICinemachineQueries
+        {
+            internal float VisualHit, PhysicalHit;
+
+            public OrbitPose FocusRay(float start, float length, out float distance, out float normalAlongOrbit)
+            {
+                distance = VisualHit;
+                normalAlongOrbit = -1f;
+                return distance > 0f ? OrbitPose.Occupied : OrbitPose.Clear;
+            }
+
+            public int CollectCandidates(float distance, float radius, out bool uncertain)
+            {
+                uncertain = false;
+                return PhysicalHit > 0f ? 1 : 0;
+            }
+
+            public bool CandidateRay(int index, float length, out float distance)
+            {
+                distance = PhysicalHit;
+                return distance > 0f;
+            }
+
+            public OrbitPose CandidatePose(int index, float distance) => OrbitPose.Occupied;
         }
 
         private static CinemachinePlacementResult Update(CinemachinePlacement stage, ref Model query,
@@ -196,10 +239,8 @@ namespace LumaLens.Tests
             internal readonly Quaternion Rotation;
             internal Vector3 LensExtent = new Vector3(.296853065f, .124264091f, .006f);
             internal Vector3 LensCenter = new Vector3(0f, 0f, .3f);
-            internal Vector3? EarlierEye;
-            internal float Near = .3f;
             internal bool Saturated;
-            internal int LegacyCalls;
+            internal int LegacySweeps;
 
             internal World(Vector3 focus, Vector3 backward, Quaternion rotation)
             {
@@ -277,7 +318,7 @@ namespace LumaLens.Tests
             MathF.Abs(Vector3.Dot(basis[1], axis)) * extent.Y +
             MathF.Abs(Vector3.Dot(basis[2], axis)) * extent.Z;
 
-        private struct Model : ICinemachinePlacementQueries, IOrbitCollision
+        private struct Model : ICinemachineQueries, IOrbitCollision
         {
             private readonly World _world;
             private Vector3 NearOffset => Vector3.Transform(_world.LensCenter, _world.Rotation);
@@ -332,27 +373,12 @@ namespace LumaLens.Tests
                 return OrbitPose.Clear;
             }
 
-            public MovementClearance Movement(float distance)
-            {
-                if (!(_world.EarlierEye is Vector3 old))
-                    return MovementClearance.NoPreviousPose;
-                return SweepFrom(old, Eye(distance)) < Vector3.Distance(old, Eye(distance))
-                    ? MovementClearance.Blocked : MovementClearance.Clear;
-            }
-
-            public bool TryLegacy(float requested, out float distance)
-            {
-                ++_world.LegacyCalls;
-                var copy = this;
-                var visibilityPose = FocusRay(0f, requested, out var rayDistance, out _);
-                var result = OrbitClearance.Solve(ref copy, MathF.Min(_world.Near, requested), requested,
-                    visibilityPose == OrbitPose.Occupied ? rayDistance - .006f : requested);
-                distance = result.Distance;
-                return true;
-            }
-
             public OrbitPose Pose(float distance) => Endpoint(distance);
-            public float Sweep(float start, float end) => start + SweepFrom(Eye(start), Eye(end));
+            public float Sweep(float start, float end)
+            {
+                ++_world.LegacySweeps;
+                return start + SweepFrom(Eye(start), Eye(end));
+            }
             private Vector3 Eye(float distance) => _world.Focus + _world.Backward * distance;
 
             private bool Occupied(Vector3 eye, Box box) => box.EyeOverlap(eye) ||

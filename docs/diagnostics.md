@@ -10,6 +10,6 @@ From v1.0.9, Development creates a unique local folder under **BepInEx/LumaLens-
 - The recorder writes incrementally. If the game stops unexpectedly, select the unfinished folder in the viewer. A missing summary indicates that the session may be incomplete.
 - **Development · CaptureCameraHistory** enables sessions at launch. **CaptureVisuals** enables images, and **CaptureVisualWidth** controls their resolution. **CaptureVisualMiB** sets their disk budget at launch. In v1.0.10, zero is the default and allows recording until the free-space safeguard pauses images. Existing configured limits carry over. Capture uses asynchronous GPU readback on supported hardware. On other systems the session records text evidence.
 - **Development · ProfileCamera** records time spent in Luma Lens hooks. **General · VerboseDiagnostics** also reports diagnostic events in **BepInEx/LogOutput.log**.
-- In v1.1.0-rc1, the `clearance.cinemachine` record includes the focus obstruction, the damped visual distance, physical overlap and recovery, and final endpoint and movement verdicts. `cameraCut` flags an emergency relocation with a verified endpoint and an uncertified path.
+- In v1.1.0-rc2, the `clearance.cinemachine` record separates the damped visual distance, the physical correction and the final endpoint sample. An `Occupied` or `Unknown` endpoint is reported without changing the applied distance.
 
 Earlier Development builds write F8 incident logs to **BepInEx/LumaLens-Captures/**.

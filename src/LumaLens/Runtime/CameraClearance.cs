@@ -22,6 +22,7 @@ namespace LumaLens.Runtime
         private readonly Type? _npc = GameTypes.GameType("NPCHealth");
         private readonly int _terrain = LayerMask.NameToLayer("Terrain");
         private float _distance = float.NaN;
+        private ObstructionMode? _mode;
         private int _cacheIndex;
 
         internal int Mask => _terrain >= 0 ? (1 << _terrain) | 1 : 0;
@@ -40,7 +41,35 @@ namespace LumaLens.Runtime
             Array.Clear(_transitionClassified, 0, _transitionClassified.Length);
         }
 
-        internal float Resolve(Camera camera, Vector3 pivot, Vector3 backward, float desired, Transform? player,
+        internal float ResolveGameplay(Camera camera, Vector3 pivot, Vector3 backward, float desired,
+            Transform? player, Transform? target, ObstructionMode mode, float dt, float now, int frame,
+            float recovery, float inward, float occlusion, float smoothing
+#if LUMALENS_DEV
+            , out ClearanceReport report
+#endif
+            )
+        {
+            if (_mode != mode)
+            {
+                Reset();
+                _mode = mode;
+            }
+            if (mode == ObstructionMode.Legacy)
+                return ResolveLegacy(camera, pivot, backward, desired, player, target, dt, recovery
+#if LUMALENS_DEV
+                    , out report
+#endif
+                    );
+
+            return ResolveCinemachine(camera, pivot, backward, desired, player, target, dt, now, frame,
+                recovery, inward, occlusion, smoothing
+#if LUMALENS_DEV
+                , out report
+#endif
+                );
+        }
+
+        private float ResolveLegacy(Camera camera, Vector3 pivot, Vector3 backward, float desired, Transform? player,
             Transform? target, float dt, float recovery
 #if LUMALENS_DEV
             , out ClearanceReport report
@@ -200,17 +229,13 @@ namespace LumaLens.Runtime
             }
 
             internal OrbitPose Overlap(Vector3 center, bool plane, out Collider? blocker, Collider? only = null)
-                => Overlap(center, plane, _extent, _rotation, out blocker, only);
-
-            internal OrbitPose Overlap(Vector3 center, bool plane, Vector3 extent, Quaternion rotation,
-                out Collider? blocker, Collider? only = null)
             {
                 blocker = null;
                 while (true)
                 {
                     var hits = _owner._overlaps;
                     var count = plane
-                        ? Physics.OverlapBoxNonAlloc(center, extent, hits, rotation, _owner.Mask, QueryTriggerInteraction.Ignore)
+                        ? Physics.OverlapBoxNonAlloc(center, _extent, hits, _rotation, _owner.Mask, QueryTriggerInteraction.Ignore)
                         : Physics.OverlapSphereNonAlloc(center, ContactSkin, hits, _owner.Mask, QueryTriggerInteraction.Ignore);
                     for (var i = 0; i < count; i++)
                     {
@@ -228,11 +253,8 @@ namespace LumaLens.Runtime
                 }
             }
 
-            private float Cast(Vector3 center, float start, float end, QueryKind kind, out RaycastHit contact)
-                => Cast(center, start, end, kind, _backward, _extent, _rotation, out contact);
-
-            internal float Cast(Vector3 center, float start, float end, QueryKind kind, Vector3 direction,
-                Vector3 extent, Quaternion rotation, out RaycastHit contact, bool rawHit = false)
+            internal float Cast(Vector3 center, float start, float end, QueryKind kind,
+                out RaycastHit contact, bool rawHit = false)
             {
                 contact = default;
                 var length = end - start;
@@ -245,11 +267,11 @@ namespace LumaLens.Runtime
                     hits = _owner._hits;
                     count = kind switch
                     {
-                        QueryKind.NearPlane => Physics.BoxCastNonAlloc(center, extent, direction, hits,
-                            rotation, length, _owner.Mask, QueryTriggerInteraction.Ignore),
-                        QueryKind.Eye => Physics.SphereCastNonAlloc(center, ContactSkin, direction, hits,
+                        QueryKind.NearPlane => Physics.BoxCastNonAlloc(center, _extent, _backward, hits,
+                            _rotation, length, _owner.Mask, QueryTriggerInteraction.Ignore),
+                        QueryKind.Eye => Physics.SphereCastNonAlloc(center, ContactSkin, _backward, hits,
                             length, _owner.Mask, QueryTriggerInteraction.Ignore),
-                        _ => Physics.RaycastNonAlloc(center, direction, hits, length, _owner.Mask, QueryTriggerInteraction.Ignore)
+                        _ => Physics.RaycastNonAlloc(center, _backward, hits, length, _owner.Mask, QueryTriggerInteraction.Ignore)
                     };
                     if (count < hits.Length)
                         break;
@@ -267,7 +289,7 @@ namespace LumaLens.Runtime
                     // A surface touching the focus and facing away from the ray
                     // cannot occlude it. Other ray hits limit even a clear end pose.
                     if (kind == QueryKind.Visibility && !rawHit && hit.distance <= ContactSkin &&
-                        Vector3.Dot(hit.normal, direction) > 0f)
+                        Vector3.Dot(hit.normal, _backward) > 0f)
                         continue;
                     nearest = hit.distance;
                     contact = hit;
@@ -419,21 +441,25 @@ namespace LumaLens.Runtime
         internal readonly CinemachinePlacementResult? Cinemachine;
         internal readonly Collider? VisualCollider;
         internal readonly Collider? PhysicalCollider;
+        internal readonly OrbitPose Endpoint;
 
         internal ClearanceReport(int mask, float desired, CinemachinePlacementResult result, float near,
             Vector3 proposedEye, Vector3 nearOffset, Vector3 extent, Quaternion rotation,
-            RaycastHit visibility, Collider? physicalCollider, Collider? endpointCollider,
-            int poseChecks, CameraClearance.Blocker ignored, Collider? ignoredCollider) : this()
+            RaycastHit visibility, Collider? physicalCollider, OrbitPose endpoint, Collider? endpointCollider,
+            CameraClearance.Blocker ignored, Collider? ignoredCollider) : this()
         {
             Cinemachine = result;
             VisualCollider = visibility.collider;
-            PhysicalCollider = physicalCollider ?? endpointCollider;
+            PhysicalCollider = physicalCollider;
+            Endpoint = endpoint;
             Blocked = result.Distance < desired;
-            Reason = result.Fallback != PhysicalFallback.None ? result.Fallback.ToString() :
-                result.Overlap ? "PhysicalOverlap" : result.VisualTarget < desired ? "VisualOcclusion" : "Clear";
-            Ambiguous = result.Endpoint != OrbitPose.Clear || result.CandidatesUnknown ||
-                result.VisibilityUnknown || result.Movement == MovementClearance.Uncertain;
-            Collider = PhysicalCollider ?? VisualCollider;
+            Reason = endpoint == OrbitPose.Occupied ? "UnresolvedEndpointOverlap" :
+                endpoint == OrbitPose.Unknown ? "EndpointUnknown" :
+                result.CandidatesUnknown || result.VisibilityUnknown ? "CollisionQueryUncertain" :
+                result.Overlap ? "PhysicalOverlap" :
+                result.VisualTarget < desired || result.VisualDistance < desired ? "VisualOcclusion" : "Clear";
+            Ambiguous = endpoint != OrbitPose.Clear || result.CandidatesUnknown || result.VisibilityUnknown;
+            Collider = endpointCollider ?? PhysicalCollider ?? VisualCollider;
             Point = visibility.point;
             Normal = visibility.normal;
             HitDistance = VisualCollider == null ? float.NaN : visibility.distance + CinemachineCollision.MinimumCastDistance;
@@ -452,7 +478,7 @@ namespace LumaLens.Runtime
             ClearStart = float.NaN;
             VisibilityLimit = result.VisualTarget;
             VisibilityUnknown = result.VisibilityUnknown;
-            PoseChecks = poseChecks;
+            PoseChecks = 1;
             PoseBlocker = endpointCollider;
         }
 

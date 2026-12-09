@@ -14,7 +14,7 @@ namespace LumaLens
     {
         public const string Id = "io.github.dotnought.lumalens";
         public const string Name = "Luma Lens";
-        public const string Version = "1.1.0-rc1";
+        public const string Version = "1.1.0-rc2";
         public const string LoaderVersion = "1.1.0";
 #if LUMALENS_DEV
         internal const string BuildType = "Development";

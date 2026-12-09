@@ -122,7 +122,7 @@ async function show() {
   if(url) {img.src=url;save.href=url;save.download=image.path.split("/").pop()}
   el("imageInfo").textContent=url?`Source frame ${image.frame} · ${image.t.toFixed(3)} s · telemetry frame ${image.telemetryFrame} · ${image.displayCamera}`:"This segment has no local image at the selected time.";
   const c=camera?.clearance, collision=c?.cinemachine;
-  const ids=[...new Set([collision?.physicalCollider,collision?.visualCollider,c?.collider,c?.ignoredCollider].filter(Boolean))];
+  const ids=[...new Set([collision?.endpointCollider,collision?.physicalCollider,collision?.visualCollider,c?.collider,c?.ignoredCollider].filter(Boolean))];
   const colliders=await Promise.all(ids.map(async id=>parse(await read(`colliders/${id}.json`))[0] ??
     rows.find(r=>r.type==="collider"&&r.id===id) ?? {id,metadata:"Unavailable in this folder"}));
   if(token!==selection) return;

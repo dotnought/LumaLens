@@ -2,6 +2,21 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.1.0-rc2
+
+### What's New
+
+- Remove the extra movement sweeps and automatic Legacy fallback that caused abrupt inward jumps in RC1. CinemachineStyle now places the camera using its own deocclusion and decollision result.
+- Report unresolved endpoint intersections and uncertain endpoint queries in Development diagnostics without overriding the camera position. Legacy remains available in F1.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. Existing settings carry over. Both build flavors include the Cinemachine license.
+
+### Known Issues
+
+This candidate is pending gameplay validation. CinemachineStyle can leave unresolved intersections, including off-axis geometry for which the Decollider has no center-ray resolution distance. v1.0.11 remains stable.
+
 ## 1.1.0-rc1
 
 ### What's New

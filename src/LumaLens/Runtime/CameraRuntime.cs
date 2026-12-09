@@ -579,16 +579,17 @@ namespace LumaLens.Runtime
                     return;
 
                 var direction = offset / desired;
+                var mode = _settings.CameraCollisionMode.Value;
                 var distance = _clearance.ResolveGameplay(renderer, pivot, direction, desired,
                     _activePlayer != null ? _activePlayer.transform : null, _scopeTarget,
-                    _settings.CameraCollisionMode.Value, Time.unscaledDeltaTime, Time.unscaledTime, Time.frameCount,
+                    mode, Time.unscaledDeltaTime, Time.unscaledTime, Time.frameCount,
                     _settings.DistanceRecoveryDuration.Value, _settings.DistanceInwardDuration.Value,
-                    _settings.MinimumOcclusionTime.Value, _settings.CollisionSmoothingTime.Value, _log
+                    _settings.MinimumOcclusionTime.Value, _settings.CollisionSmoothingTime.Value
 #if LUMALENS_DEV
                     , out var report
 #endif
                     );
-                if (distance < desired)
+                if (mode == ObstructionMode.Legacy ? distance < desired : distance != desired)
                     transform.position = pivot + direction * distance;
 #if LUMALENS_DEV
                 if (_diagnostics.Active)
@@ -620,6 +621,9 @@ namespace LumaLens.Runtime
             }
             catch (Exception error)
             {
+#if LUMALENS_DEV
+                _clearanceReport = null;
+#endif
                 if (_settings.CameraCollisionMode.Value == ObstructionMode.Legacy)
                 {
                     _clearanceFailed = true;
@@ -629,7 +633,7 @@ namespace LumaLens.Runtime
                 {
                     _clearance.Reset();
                     if (!_reportedClearanceError)
-                        _log.LogWarning($"Camera clearance and its fallback could not complete this update: {error.Message}");
+                        _log.LogWarning($"Cinemachine camera clearance could not complete this update: {error.Message}");
                     _reportedClearanceError = true;
                 }
             }
@@ -1160,8 +1164,7 @@ namespace LumaLens.Runtime
             var collider = report.Collider != null
                 ? $"{Identity(report.Collider)}/layer {report.Collider.gameObject.layer}" : "none";
             var stages = report.Cinemachine is CinemachinePlacementResult collision
-                ? $", visual={collision.VisualDistance:F3}, physical={collision.PhysicalTarget:F3}, endpoint={collision.Endpoint}, " +
-                    $"movement={collision.Movement}, fallback={collision.Fallback}, cut={collision.CameraCut}" : "";
+                ? $", visual={collision.VisualDistance:F3}, physical={collision.PhysicalTarget:F3}, endpoint={report.Endpoint}" : "";
             return $"clearance={report.Reason}, mask=0x{report.Mask:X}, hit={collider}, hitDistance={report.HitDistance:F3}, " +
                 $"ignored={report.Ignored}, nearPlane={report.Extent:F3}, desired={report.Desired:F3}, safe={report.Safe:F3}, " +
                 $"effective={report.Effective:F3}, recovering={report.Recovering}, pivot={_clearancePivot:F3}, " +
@@ -1195,10 +1198,10 @@ namespace LumaLens.Runtime
                 $"\"visualTarget\":{DiagnosticJson.N(collision.VisualTarget)},\"occlusionStart\":{DiagnosticJson.N(collision.OcclusionStart)}," +
                 $"\"visualDistance\":{DiagnosticJson.N(collision.VisualDistance)},\"physicalCollider\":{_diagnostics.ColliderId(report.PhysicalCollider)}," +
                 $"\"candidates\":{collision.Candidates},\"candidateQueryUncertain\":{JsonBool(collision.CandidatesUnknown)}," +
-                $"\"physicalOverlap\":{JsonBool(collision.Overlap || report.PhysicalCollider != null)},\"physicalTarget\":{DiagnosticJson.N(collision.PhysicalTarget)}," +
-                $"\"recoveredDistance\":{DiagnosticJson.N(collision.RecoveredDistance)},\"endpoint\":{DiagnosticJson.S(collision.Endpoint.ToString())}," +
-                $"\"movement\":{DiagnosticJson.S(collision.Movement.ToString())},\"fallback\":{DiagnosticJson.S(collision.Fallback.ToString())}," +
-                $"\"immediatePhysicalCorrection\":{JsonBool(collision.ImmediatePhysicalCorrection)},\"cameraCut\":{JsonBool(collision.CameraCut)}}}";
+                $"\"physicalOverlap\":{JsonBool(collision.Overlap)},\"physicalTarget\":{DiagnosticJson.N(collision.PhysicalTarget)}," +
+                $"\"recoveredDistance\":{DiagnosticJson.N(collision.Distance)},\"endpoint\":{DiagnosticJson.S(report.Endpoint.ToString())}," +
+                $"\"endpointCollider\":{_diagnostics.ColliderId(report.PoseBlocker)}," +
+                $"\"immediatePhysicalCorrection\":{JsonBool(collision.PhysicalTarget < collision.VisualDistance)}}}";
         }
 
         private static string JsonBool(bool value) => value ? "true" : "false";

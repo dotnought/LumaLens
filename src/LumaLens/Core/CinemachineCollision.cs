@@ -245,8 +245,8 @@ namespace LumaLens.Core
                 var newCamPos = cameraDistance;
                 for (var i = 0; i < count; ++i)
                 {
-                    // A ray-miss candidate has no reference resolution distance. The real
-                    // endpoint check below the pipeline handles any off-axis intersection.
+                    // A ray-miss candidate has no reference resolution distance.
+                    // Development diagnostics can still report its endpoint overlap.
                     if (_distances[i] == 0f)
                         continue;
                     var pose = query.CandidatePose(_indices[i], newCamPos);
