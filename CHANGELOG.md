@@ -2,6 +2,21 @@
 
 Each release uses a version heading and its own changes, compatibility, and known-issues sections. See the [maintainer guide](docs/maintaining.md) for the release format.
 
+## 1.1.0
+
+### What's New
+
+- Stabilize the gameplay-validated CinemachineStyle collision mode. The Deoccluder dampens visual obstruction and the Decollider resolves physical camera contact. Legacy remains available in F1.
+- The Development build reports visual damping, physical correction and unresolved endpoint intersections separately.
+
+### Compatibility
+
+For Windows Steam Luma Island 1.2.1.27737 (Unity 2022.3.62f2) and BepInEx 5.4.23.6. Existing settings carry over. Both build flavors include the Cinemachine license.
+
+### Known Issues
+
+CinemachineStyle can leave unresolved intersections, including off-axis geometry where the Decollider's center ray misses. Development diagnostics report the endpoint result without changing the camera position.
+
 ## 1.1.0-rc2
 
 ### What's New
