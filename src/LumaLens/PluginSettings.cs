@@ -39,10 +39,7 @@ namespace LumaLens
         private readonly ConfigEntry<float> _lowest;
         private readonly ConfigEntry<float> _highest;
         internal readonly ConfigEntry<bool> DynamicObstructionAvoidance;
-        internal readonly ConfigEntry<bool> PredictiveCollisionAvoidance;
-        internal readonly ConfigEntry<float> DistanceInwardDuration;
         internal readonly ConfigEntry<float> DistanceRecoveryDuration;
-        internal int PredictionRevision { get; private set; }
         private readonly ConfigEntry<bool> _adaptivePivot;
         private readonly ConfigEntry<float> _maximumPivotHeight;
         private readonly ConfigEntry<float> _fullElevationAngle;
@@ -84,12 +81,8 @@ namespace LumaLens
             _highest = Number("Camera", "HighestAngle", 82f, 0f, 85f, "Steepest requested angle in degrees below horizontal.");
             DynamicObstructionAvoidance = file.Bind("Camera", "DynamicObstructionAvoidance", true,
                 "Bring the gameplay camera closer along the selected angle when solid scenery blocks its path.");
-            PredictiveCollisionAvoidance = file.Bind("Camera", "PredictiveCollisionAvoidance", true,
-                "Check reachable camera poses along the commanded orbit and ease inward for confirmed obstructions.");
-            DistanceInwardDuration = Number("Camera", "DistanceInwardDuration", 0.12f, 0f, 1f,
-                "Linear blend time in seconds for inward movement prompted by a confirmed candidate obstruction. The hard collision limit always applies immediately.");
             DistanceRecoveryDuration = Number("Camera", "DistanceRecoveryDuration", 0.25f, 0f, 2f,
-                "Outward recovery time in seconds. Prediction uses a linear step each frame. Zero restores distance immediately.");
+                "Seconds for the camera to recover most of its selected distance when a path clears. Zero restores distance immediately.");
             RestorePitch = file.Bind("Camera", "RestoreAfterScriptedCamera", true,
                 "Restore the selected manual angle when the same local player and camera return from a scripted view.");
 
@@ -188,8 +181,6 @@ namespace LumaLens
         private void OnSettingChanged(object sender, SettingChangedEventArgs args)
         {
             var entry = args.ChangedSetting;
-            if (entry == PredictiveCollisionAvoidance || entry == DynamicObstructionAvoidance)
-                PredictionRevision++;
             if (entry == Reset && Reset.Value)
             {
                 ResetRequested = true;
